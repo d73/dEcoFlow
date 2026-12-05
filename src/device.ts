@@ -10,6 +10,7 @@ export interface Reading {
   battery?: number;
   outputs?: Partial<Record<Output, boolean>>;
   observedAt?: number;
+  sessionSnapshot?: boolean;
   readback?: boolean;
 }
 
@@ -46,6 +47,7 @@ export class DeltaMax {
   private batteryAvailable = false;
   private reports: Partial<Record<Output, { enabled: boolean; observedAt: number; available: boolean }>> = {};
   private command: Command = { status: "idle" };
+  private connectedAt = 0;
   private sentAt = 0;
   private deadline = 0;
   private nextRead = 0;
@@ -70,7 +72,8 @@ export class DeltaMax {
       connected: () => {
         if (!this.active) return;
         this.connected = true;
-        this.nextRead = this.now() + BATTERY_POLL_MS;
+        this.connectedAt = this.now();
+        this.nextRead = this.connectedAt + BATTERY_POLL_MS;
         this.transport.snapshot(false);
         this.emit();
       },
@@ -90,19 +93,29 @@ export class DeltaMax {
         const now = this.now();
         const observedAt = reading.observedAt ?? now;
         this.expireCommand();
-        if (!Number.isFinite(observedAt) || observedAt > now || now - observedAt >= BATTERY_STALE_MS) {
+        if (!Number.isFinite(observedAt) || observedAt > now || now - observedAt >= BATTERY_STALE_MS
+          || (reading.observedAt !== undefined && observedAt <= this.connectedAt)) {
           this.emit();
           return;
         }
 
-        if (reading.battery !== undefined && (this.batteryAt === null || observedAt >= this.batteryAt)) {
+        const qualifies = (lastAt: number | null, available: boolean) => {
+          if (reading.observedAt === undefined) {
+            return reading.sessionSnapshot || (reading.readback && available && lastAt !== null
+              && now - lastAt < BATTERY_STALE_MS);
+          }
+          return lastAt === null || observedAt > lastAt || (available && observedAt === lastAt);
+        };
+
+        if (reading.battery !== undefined && qualifies(this.batteryAt, this.batteryAvailable)) {
           this.battery = reading.battery;
           this.batteryAt = observedAt;
           this.batteryAvailable = true;
         }
         for (const output of OUTPUTS) {
           const enabled = reading.outputs?.[output];
-          if (enabled === undefined || observedAt < (this.reports[output]?.observedAt ?? -Infinity)) continue;
+          const previous = this.reports[output];
+          if (enabled === undefined || !qualifies(previous?.observedAt ?? null, previous?.available ?? false)) continue;
           this.reports[output] = { enabled, observedAt, available: true };
 
           if (this.command.status === "pending" && this.command.output === output && this.command.enabled === enabled

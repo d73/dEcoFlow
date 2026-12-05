@@ -26,11 +26,11 @@ test("all switches pause when battery is stale and each requires a known positio
   const { device, events, advance } = simulate(t);
   assert.equal(device.state().battery, null);
   assert.equal(device.state().stale, true);
-  events.reading({ battery: 76, outputs: { ac: false } });
+  events.reading({ sessionSnapshot: true, battery: 76, outputs: { ac: false } });
   assert.equal(device.state().battery, 76);
   assert.equal(device.setOutput("dc", true), false);
   advance(BATTERY_STALE_MS - 1);
-  events.reading({ outputs: { dc: false, usb: false } });
+  events.reading({ sessionSnapshot: true, outputs: { dc: false, usb: false } });
   assert.equal(device.state().stale, false);
   advance(1);
   assert.equal(device.state().stale, true);
@@ -41,7 +41,7 @@ for (const output of OUTPUTS) {
   test(output + " confirms both directions only from a fresh report for that output", t => {
     const { device, events, writes, snapshots, advance } = simulate(t);
     const other = output === "ac" ? "dc" : "ac";
-    events.reading({ battery: 50, outputs: { [output]: false, [other]: false } });
+    events.reading({ sessionSnapshot: true, battery: 50, outputs: { [output]: false, [other]: false } });
     assert.equal(device.setOutput(output, true), true);
     assert.equal(device.setOutput(other, true), false);
     events.reading({ outputs: { [output]: true } });
@@ -62,7 +62,7 @@ for (const output of OUTPUTS) {
 
 test("timeout returns to the reported position and a late report cannot confirm", t => {
   const { device, events, writes, advance } = simulate(t);
-  events.reading({ battery: 50, outputs: { dc: false } });
+  events.reading({ sessionSnapshot: true, battery: 50, outputs: { dc: false } });
   device.setOutput("dc", true);
   events.reading({ outputs: { dc: false }, readback: true });
   advance(COMMAND_TIMEOUT_MS);
@@ -76,7 +76,7 @@ test("timeout returns to the reported position and a late report cannot confirm"
 
 test("disconnect fails the pending write and reconnect requests only a fresh snapshot", t => {
   const { device, events, snapshots, writes } = simulate(t);
-  events.reading({ battery: 50, outputs: { usb: false } });
+  events.reading({ sessionSnapshot: true, battery: 50, outputs: { usb: false } });
   device.setOutput("usb", true);
   events.disconnected();
   assert.equal(device.state().stale, true);

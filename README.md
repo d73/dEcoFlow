@@ -6,7 +6,7 @@ Open the dashboard, select the device by entering its serial number, and sign in
 
 Battery readings become stale after 45 seconds. Each switch needs a current reported position. Only one change can be pending, and only fresh matching telemetry confirms it. A change that times out after 12 seconds shows the last reported position. Reconnecting requests fresh readings without replaying writes.
 
-Timestamped telemetry ages from the device's observation time. To confirm a switch change, a timestamped observation must be later than the write. When the device omits timestamps, the dashboard uses receipt time and accepts live telemetry or a snapshot tied to a post-write request.
+Timestamped telemetry ages from the device's observation time. Each connection starts with the battery and all switches paused. A field resumes on an observation newer than the connection and its prior reading, or an untimestamped snapshot reply tied to a request from that connection. Afterward, untimestamped live updates can refresh a field while it is still fresh. A timestamped observation must be later than the write to confirm a switch change.
 
 ## Local checks
 

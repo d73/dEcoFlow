@@ -131,7 +131,10 @@ try {
   await ac.blur();
   await screenshot("job190-stale");
 
-  publish(telemetry, { params: { "ems.lcdShowSoc": 78, "inv.cfgAcEnabled": 1, "mppt.carState": 0, "pd.dcOutState": 1 } });
+  const observedAt = await page.evaluate(() => Date.now());
+  publish(telemetry, { timestamp: observedAt, params: {
+    "ems.lcdShowSoc": 78, "inv.cfgAcEnabled": 1, "mppt.carState": 0, "pd.dcOutState": 1,
+  } });
   await waitFor("Live · updated");
   await dcSwitch.press("Space");
   await waitFor("Waiting for the DELTA Max");

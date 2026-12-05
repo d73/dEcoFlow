@@ -19,7 +19,7 @@ export function mqttDevice(
   const topic = "/app/device/property/" + serial;
   const devicePath = "/app/" + session.userId + "/" + serial + "/thing/property";
   const replyTopic = devicePath + "/get_reply";
-  const commandReads = new Set<string>();
+  const snapshots = new Map<string, { requestedAt: number; forCommand: boolean }>();
   let client: MqttClient;
   let ready = false;
   let closed = false;
@@ -51,12 +51,12 @@ export function mqttDevice(
       });
       client.on("close", () => {
         ready = false;
-        commandReads.clear();
+        snapshots.clear();
         if (!closed) events.disconnected();
       });
       client.on("error", () => {
         ready = false;
-        commandReads.clear();
+        snapshots.clear();
         if (!closed) events.disconnected();
       });
       client.on("message", (source, bytes, packet) => {
@@ -72,7 +72,8 @@ export function mqttDevice(
           || (snapshot.sn !== undefined && snapshot.sn !== serial)
           || snapshot.online === 0 || snapshot.online === "0") return;
 
-        const rawTimestamp = message.timestamp ?? snapshot.timestamp;
+        const rawTimestamp = source === replyTopic && Object.hasOwn(snapshot, "timestamp")
+          ? snapshot.timestamp : message.timestamp;
         const timestamp = typeof rawTimestamp === "number" || typeof rawTimestamp === "string"
           ? Number(rawTimestamp) : NaN;
         const observedAt = timestamp >= 1e12 ? timestamp : timestamp >= 1e9 ? timestamp * 1000 : undefined;
@@ -88,14 +89,17 @@ export function mqttDevice(
           if (value === 0 || value === false) outputs[output] = false;
           if (value === 1 || value === true) outputs[output] = true;
         }
-        const correlated = source === replyTopic && commandReads.delete(String(message.id));
-        // Some snapshot replies omit request IDs. An unsolicited snapshot alone cannot confirm a write.
+        const snapshotId = String(message.id);
+        const request = source === replyTopic ? snapshots.get(snapshotId) : undefined;
+        if (request) snapshots.delete(snapshotId);
+        const sessionSnapshot = request !== undefined && receivedAt - request.requestedAt < BATTERY_STALE_MS;
         events.reading({
           battery: typeof battery === "number" && Number.isFinite(battery) && battery >= 0 && battery <= 100
             ? battery : undefined,
           outputs,
           observedAt,
-          readback: correlated || source === topic,
+          sessionSnapshot,
+          readback: source === topic || (sessionSnapshot && request.forCommand),
         });
       });
     },
@@ -103,15 +107,18 @@ export function mqttDevice(
     close() {
       closed = true;
       ready = false;
-      commandReads.clear();
+      snapshots.clear();
       client?.end(true);
     },
 
     snapshot(forCommand) {
       if (!ready || !client.connected) return;
       const id = ++requestId;
-      if (forCommand) commandReads.add(String(id));
-      else commandReads.clear();
+      const requestedAt = Date.now();
+      for (const [key, request] of snapshots) {
+        if (requestedAt - request.requestedAt >= BATTERY_STALE_MS) snapshots.delete(key);
+      }
+      snapshots.set(String(id), { requestedAt, forCommand });
       client.publish(devicePath + "/get", JSON.stringify({
         id,
         version: "1.1",
@@ -124,7 +131,7 @@ export function mqttDevice(
 
     writeOutput(output, enabled) {
       if (!ready || !client.connected) throw new Error("EcoFlow is disconnected.");
-      commandReads.clear();
+      snapshots.clear();
       client.publish(devicePath + "/set", JSON.stringify({
         id: String(++requestId),
         version: "1.0",
