@@ -1,0 +1,177 @@
+import assert from "node:assert/strict";
+import { mkdir } from "node:fs/promises";
+import { join } from "node:path";
+import { chromium } from "playwright";
+import mqttPacket from "mqtt-packet";
+import { preview } from "vite";
+
+const results = process.argv[2];
+if (results) await mkdir(results, { recursive: true });
+const server = await preview({ preview: { host: "127.0.0.1", port: 4173 } });
+let browser;
+try {
+  browser = await chromium.launch({
+    headless: true,
+    ...(process.platform === "win32" ? { channel: "chrome" } : {}),
+  });
+  const page = await browser.newPage({
+    viewport: { width: 392, height: 732 }, isMobile: true, hasTouch: true, deviceScaleFactor: 1,
+  });
+  const clock = new Date("2026-12-05T12:00:00Z");
+  await page.clock.install({ time: clock });
+  const pageErrors = [];
+  page.on("pageerror", error => pageErrors.push(error.message));
+  const authCalls = [];
+  const writes = [];
+  const serial = "TESTDEV4821";
+  const account = "42";
+  const prefix = "/app/" + account + "/" + serial + "/thing/property";
+  const telemetry = "/app/device/property/" + serial;
+  let socket;
+  let answerReads = true;
+  let dc = 0;
+
+  function publish(topic, message) {
+    socket.send(mqttPacket.generate({ cmd: "publish", topic, payload: JSON.stringify(message), qos: 0 }));
+  }
+
+  await page.route("https://api.ecoflow.com/**", async route => {
+    const request = route.request();
+    const headers = {
+      "access-control-allow-origin": "*",
+      "access-control-allow-headers": "lang, content-type, authorization",
+      "access-control-allow-methods": "GET, POST, OPTIONS",
+    };
+    if (request.method() === "OPTIONS") return route.fulfill({ status: 204, headers });
+    const path = new URL(request.url()).pathname;
+    authCalls.push(path);
+    if (path === "/auth/login") {
+      assert.equal(request.postDataJSON().email, "test@example.invalid");
+      assert.equal(request.postDataJSON().password, Buffer.from("browser-fixture-only").toString("base64"));
+      return route.fulfill({ headers, json: { message: "Success", data: { token: "browser-test-token", user: { userId: account } } } });
+    }
+    assert.equal(path, "/iot-auth/app/certification");
+    assert.equal(request.headers().authorization, "Bearer browser-test-token");
+    return route.fulfill({ headers, json: { message: "Success", data: {
+      certificateAccount: "browser-test-broker", certificatePassword: "browser-test-broker-password",
+    } } });
+  });
+
+  await page.routeWebSocket("wss://mqtt-e.ecoflow.com:8084/mqtt", ws => {
+    socket = ws;
+    const parser = mqttPacket.parser();
+    ws.onMessage(message => parser.parse(Buffer.from(message)));
+    parser.on("packet", packet => {
+      switch (packet.cmd) {
+        case "connect":
+          assert.equal(packet.username, "browser-test-broker");
+          assert.equal(packet.password.toString(), "browser-test-broker-password");
+          ws.send(mqttPacket.generate({ cmd: "connack", returnCode: 0, sessionPresent: false }));
+          break;
+        case "subscribe":
+          assert.deepEqual(packet.subscriptions.map(item => item.topic), [telemetry, prefix + "/get_reply"]);
+          ws.send(mqttPacket.generate({ cmd: "suback", messageId: packet.messageId, granted: [0, 0] }));
+          break;
+        case "publish": {
+          const message = JSON.parse(packet.payload.toString());
+          if (packet.topic === prefix + "/set") writes.push(message.params);
+          else if (packet.topic === prefix + "/get" && answerReads) {
+            publish(prefix + "/get_reply", { id: message.id, data: { sn: serial, online: 1, quotaMap: {
+              "ems.lcdShowSoc": 78, "inv.cfgAcEnabled": 1, "mppt.carState": dc, "pd.dcOutState": 1,
+            } } });
+          }
+          break;
+        }
+        case "pingreq":
+          ws.send(mqttPacket.generate({ cmd: "pingresp" }));
+          break;
+      }
+    });
+  });
+
+  const address = server.httpServer.address();
+  await page.goto("http://127.0.0.1:" + address.port + "/dEcoFlow/");
+  const screenshot = async name => {
+    if (results) await page.screenshot({ path: join(results, name + ".png"), animations: "disabled" });
+  };
+  const waitFor = text => page.getByText(text, { exact: false }).first().waitFor({ state: "visible" });
+  const ac = page.getByRole("switch", { name: "AC outlets", exact: true });
+  const dcSwitch = page.getByRole("switch", { name: "12 V DC outputs", exact: true });
+  const usb = page.getByRole("switch", { name: "USB-A and USB-C ports", exact: true });
+  const outputStates = () => page.locator(".switch").evaluateAll(buttons =>
+    buttons.map(button => [button.dataset.output, button.getAttribute("aria-checked"), button.getAttribute("aria-disabled")]));
+  await screenshot("job190-sign-in");
+  await page.getByLabel("EcoFlow email").fill("test@example.invalid");
+  await page.getByLabel("EcoFlow password").fill("browser-fixture-only");
+  await page.locator("#device-summary").click();
+  await page.getByLabel("DELTA Max serial number").fill(serial);
+  await page.getByRole("button", { name: "Select device" }).click();
+  await page.getByRole("button", { name: "Sign in" }).click();
+  await waitFor("Live · updated");
+  assert.deepEqual(authCalls, ["/auth/login", "/iot-auth/app/certification"]);
+  assert.deepEqual(await outputStates(), [["ac", "true", "false"], ["dc", "false", "false"], ["usb", "true", "false"]]);
+  assert(await page.getByRole("img", { name: "Battery: 78%" }).isVisible());
+  assert.equal(await page.locator("#masked-serial").textContent(), "··· 4821");
+  assert.equal(await page.getByLabel("EcoFlow password").inputValue(), "");
+  assert.equal(await page.getByLabel("DELTA Max serial number").inputValue(), "");
+  assert.deepEqual(await page.evaluate(() => [localStorage.length, sessionStorage.length, document.cookie]), [0, 0, ""]);
+  for (const button of [ac, dcSwitch, usb, page.getByRole("button", { name: "Sign out" })]) {
+    const bounds = await button.boundingBox();
+    assert(bounds.width >= 48 && bounds.height >= 48);
+  }
+  await screenshot("job190-live");
+
+  answerReads = false;
+  await page.clock.fastForward(46_000);
+  await waitFor("Stale · last reading");
+  assert.deepEqual(await outputStates(), [["ac", "false", "true"], ["dc", "false", "true"], ["usb", "false", "true"]]);
+  assert(await page.getByRole("img", { name: "Last known battery: 78%" }).isVisible());
+  await ac.press("Space");
+  assert.equal(writes.length, 0);
+  await ac.blur();
+  await screenshot("job190-stale");
+
+  const observedAt = await page.evaluate(() => Date.now());
+  publish(telemetry, { timestamp: observedAt, params: {
+    "ems.lcdShowSoc": 78, "inv.cfgAcEnabled": 1, "mppt.carState": 0, "pd.dcOutState": 1,
+  } });
+  await waitFor("Live · updated");
+  await dcSwitch.press("Space");
+  await waitFor("Waiting for the DELTA Max");
+  assert.deepEqual(writes, [{ id: 81, enabled: 1 }]);
+  assert.equal(await usb.getAttribute("aria-disabled"), "true");
+  await dcSwitch.blur();
+  await screenshot("job190-pending");
+
+  publish(telemetry, { sn: "OTHERDEV123", params: { "mppt.carState": 1 } });
+  publish(telemetry, { params: { "pd.dcOutState": 1 } });
+  assert.equal(await page.locator(".notice").getAttribute("data-kind"), "pending");
+  dc = 1;
+  publish(telemetry, { params: { "mppt.carState": dc } });
+  await waitFor("confirmed by the device");
+  assert.equal(await dcSwitch.getAttribute("aria-checked"), "true");
+  await screenshot("job190-confirmed");
+
+  dc = 0;
+  publish(telemetry, { params: { "mppt.carState": dc } });
+  await page.waitForFunction(() => document.querySelector('[data-output="dc"]').getAttribute("aria-checked") === "false");
+  assert.equal(await page.locator(".notice").isVisible(), false);
+  await dcSwitch.press("Enter");
+  await waitFor("Waiting for the DELTA Max");
+  await page.clock.fastForward(12_100);
+  await waitFor("wasn’t confirmed");
+  assert.equal(await dcSwitch.getAttribute("aria-checked"), "false");
+  assert.deepEqual(writes, [{ id: 81, enabled: 1 }, { id: 81, enabled: 1 }]);
+  await dcSwitch.blur();
+  await screenshot("job190-failed");
+
+  await page.getByRole("button", { name: "Sign out" }).click();
+  await page.getByRole("button", { name: "Sign in" }).waitFor();
+  assert.equal(await page.locator("#device-summary").textContent(), "Device: Select DELTA Max");
+  assert.deepEqual(await page.evaluate(() => [localStorage.length, sessionStorage.length, document.cookie]), [0, 0, ""]);
+  assert.deepEqual(pageErrors, []);
+  console.log("Mobile browser passed sign-in, live, stale, pending, confirmed and failed states.");
+} finally {
+  await browser?.close();
+  await new Promise((resolve, reject) => server.httpServer.close(error => error ? reject(error) : resolve()));
+}
