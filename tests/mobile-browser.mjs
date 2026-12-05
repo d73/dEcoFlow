@@ -30,6 +30,8 @@ try {
   let socket;
   let answerReads = true;
   let dc = 0;
+  let diagnosis;
+  let requests = 0;
 
   function publish(topic, message) {
     socket.send(mqttPacket.generate({ cmd: "publish", topic, payload: JSON.stringify(message), qos: 0 }));
@@ -54,6 +56,7 @@ try {
     assert.equal(request.headers().authorization, "Bearer browser-test-token");
     return route.fulfill({ headers, json: { message: "Success", data: {
       certificateAccount: "browser-test-broker", certificatePassword: "browser-test-broker-password",
+      ...(diagnosis === "unidentified-snapshot" ? { url: "untrusted-broker.example.invalid", port: 8883 } : {}),
     } } });
   });
 
@@ -64,21 +67,44 @@ try {
     parser.on("packet", packet => {
       switch (packet.cmd) {
         case "connect":
+          if (diagnosis === "connection-unavailable") {
+            ws.close();
+            break;
+          }
           assert.equal(packet.username, "browser-test-broker");
           assert.equal(packet.password.toString(), "browser-test-broker-password");
-          ws.send(mqttPacket.generate({ cmd: "connack", returnCode: 0, sessionPresent: false }));
+          ws.send(mqttPacket.generate({
+            cmd: "connack", returnCode: diagnosis === "connection-denied" ? 5 : 0, sessionPresent: false,
+          }));
           break;
         case "subscribe":
           assert.deepEqual(packet.subscriptions.map(item => item.topic), [telemetry, prefix + "/get_reply"]);
-          ws.send(mqttPacket.generate({ cmd: "suback", messageId: packet.messageId, granted: [0, 0] }));
+          ws.send(mqttPacket.generate({
+            cmd: "suback", messageId: packet.messageId, granted: diagnosis === "subscription-denied" ? [0x80, 0x80] : [0, 0],
+          }));
           break;
         case "publish": {
           const message = JSON.parse(packet.payload.toString());
           if (packet.topic === prefix + "/set") writes.push(message.params);
-          else if (packet.topic === prefix + "/get" && answerReads) {
-            publish(prefix + "/get_reply", { id: message.id, data: { sn: serial, online: 1, quotaMap: {
-              "ems.lcdShowSoc": 78, "inv.cfgAcEnabled": 1, "mppt.carState": dc, "pd.dcOutState": 1,
-            } } });
+          else if (packet.topic === prefix + "/get") {
+            requests++;
+            if (!answerReads || diagnosis === "pending") break;
+            const quotaMap = {
+              "ems.lcdShowSoc": diagnosis ? 67 : 78, "inv.cfgAcEnabled": 1, "mppt.carState": dc, "pd.dcOutState": 1,
+            };
+            if (diagnosis === "untimestamped-live") {
+              publish(telemetry, { params: quotaMap });
+            } else {
+              const id = diagnosis === "unidentified-snapshot" ? undefined : message.id;
+              const timestamp = diagnosis === "stale" ? 1_700_000_000_000 : diagnosis === "invalid-time" ? "invalid" : undefined;
+              const sn = diagnosis === "wrong-device" ? "OTHERDEV123" : serial;
+              publish(prefix + "/get_reply", { id, data: {
+                timestamp, sn, online: diagnosis === "offline" ? 0 : 1, quotaMap,
+              } });
+              if (diagnosis === "wrong-device") {
+                publish(prefix + "/get_reply", { id, data: { sn: serial, online: 0 } });
+              }
+            }
           }
           break;
         }
@@ -171,6 +197,56 @@ try {
   assert.deepEqual(await page.evaluate(() => [localStorage.length, sessionStorage.length, document.cookie]), [0, 0, ""]);
   assert.deepEqual(pageErrors, []);
   console.log("Mobile browser passed sign-in, live, stale, pending, confirmed and failed states.");
+
+  const cases = [
+    ["connection-denied", "The broker denied the connection.", "Broker certification complete", 0],
+    ["connection-unavailable", "The broker connection is unavailable.", "Broker certification complete", 0],
+    ["subscription-denied", "The broker denied the device subscription.", "Broker connected", 0],
+    ["pending", "Waiting for a battery reading…", "Battery snapshot requested", 1],
+    ["offline", "EcoFlow reports the device is offline.", "Battery snapshot requested", 1],
+    ["untimestamped-live", "Reading rejected: no observation timestamp.", "Battery snapshot requested", 1],
+    ["unidentified-snapshot", "Reading rejected: no matching snapshot request ID.", "Battery snapshot requested", 1],
+    ["stale", "Reading rejected: the observation is stale.", "Battery snapshot requested", 1],
+    ["wrong-device", "Reading rejected: it identifies a different device.", "Battery snapshot requested", 1],
+    ["invalid-time", "Reading rejected: the observation timestamp is invalid.", "Battery snapshot requested", 1],
+    ["matching-snapshot", "Live · updated", null, 1],
+  ];
+  answerReads = true;
+  for (const [scenario, text, stage, requestCount] of cases) {
+    diagnosis = scenario;
+    const firstRequest = requests;
+    const firstWrite = writes.length;
+    await page.getByLabel("EcoFlow email").fill("test@example.invalid");
+    await page.getByLabel("EcoFlow password").fill("browser-fixture-only");
+    await page.locator("#device-summary").click();
+    await page.getByLabel("DELTA Max serial number").fill(serial);
+    await page.getByRole("button", { name: "Select device" }).click();
+    await page.getByRole("button", { name: "Sign in" }).click();
+    await waitFor(text);
+    const status = await page.locator("#connection").textContent();
+    if (stage) {
+      assert(status.includes("Last completed stage: " + stage), scenario + " stage");
+      assert.deepEqual(await outputStates(), [["ac", "false", "true"], ["dc", "false", "true"], ["usb", "false", "true"]]);
+      await ac.press("Space");
+      await dcSwitch.press("Enter");
+      await usb.press("Space");
+    } else {
+      assert(await page.getByRole("img", { name: "Battery: 67%" }).isVisible());
+    }
+    if (scenario === "unidentified-snapshot") {
+      assert(status.includes("different broker host or port"));
+    }
+    for (const sensitive of [serial, "OTHERDEV123", "browser-test-token", "browser-test-broker",
+      "browser-fixture-only", "untrusted-broker.example.invalid", "8883"]) {
+      assert(!status.includes(sensitive), scenario + " diagnostic disclosure");
+    }
+    assert.equal(requests - firstRequest, requestCount, scenario + " snapshot requests");
+    assert.equal(writes.length - firstWrite, 0, scenario + " broker writes");
+    await page.getByRole("button", { name: "Sign out" }).click();
+    await page.getByRole("button", { name: "Sign in" }).waitFor();
+  }
+  assert.deepEqual(pageErrors, []);
+  console.log("First-reading diagnostics distinguished all " + cases.length + " simulator cases with zero writes.");
 } finally {
   await browser?.close();
   await new Promise((resolve, reject) => server.httpServer.close(error => error ? reject(error) : resolve()));

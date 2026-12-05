@@ -1,9 +1,38 @@
+import type { ConnectionStage } from "./diagnostics.ts";
+
 const API = "https://api.ecoflow.com";
+export const BROKER_URL = "wss://mqtt-e.ecoflow.com:8084/mqtt";
+export type BrokerRoute = "matches" | "differs" | "not-reported";
+
+function brokerRoute(certification: Record<string, unknown>): BrokerRoute {
+  const configured = new URL(BROKER_URL);
+  let namedHost = "";
+  let namedUrlPort = "";
+  if (typeof certification.url === "string" && certification.url) {
+    try {
+      const name = certification.url.trim();
+      const advertised = new URL(name.includes("://") ? name : "wss://" + name);
+      namedHost = advertised.hostname;
+      namedUrlPort = advertised.port;
+    } catch {
+      // An unparseable address does not establish an alternate route.
+    }
+  }
+  const port = certification.port;
+  const namedPort = typeof port === "number" || typeof port === "string" ? Number(port) : NaN;
+  if ((namedHost && namedHost !== configured.hostname)
+    || (namedUrlPort && namedUrlPort !== configured.port)
+    || (Number.isInteger(namedPort) && namedPort >= 1 && namedPort <= 65535 && namedPort !== Number(configured.port))) {
+    return "differs";
+  }
+  return namedHost && (namedUrlPort || namedPort === Number(configured.port)) ? "matches" : "not-reported";
+}
 
 export interface BrokerSession {
   userId: string;
   username: string;
   password: string;
+  route?: BrokerRoute;
 }
 
 export function object(value: unknown): Record<string, unknown> {
@@ -41,6 +70,7 @@ export async function signIn(
   email: string,
   password: string,
   fetcher: typeof fetch = fetch,
+  completed: (stage: ConnectionStage) => void = () => {},
 ): Promise<BrokerSession> {
   const loginError = "EcoFlow sign-in failed.";
   const certificationError = "EcoFlow broker certification failed.";
@@ -60,6 +90,7 @@ export async function signIn(
     throw new Error(loginError);
   }
 
+  completed("sign-in");
   const certification = await request(fetcher, "/iot-auth/app/certification", {
     method: "GET",
     headers: { lang: "en_US", Authorization: "Bearer " + token },
@@ -69,5 +100,6 @@ export async function signIn(
   if (typeof username !== "string" || !username || typeof brokerPassword !== "string" || !brokerPassword) {
     throw new Error(certificationError);
   }
-  return { userId, username, password: brokerPassword };
+  completed("certification");
+  return { userId, username, password: brokerPassword, route: brokerRoute(certification) };
 }
