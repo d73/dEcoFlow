@@ -196,6 +196,12 @@ export class DeltaMax {
   }
 
   private emit() {
-    this.change(this.state());
+    const state = this.state();
+    if (this.command.status === "confirmed"
+      && (state.stale || state.outputs[this.command.output] !== this.command.enabled)) {
+      this.command = { status: "idle" };
+      state.command = this.command;
+    }
+    this.change(state);
   }
 }

@@ -8,12 +8,13 @@ import { mqttDevice } from "../src/mqtt-device.ts";
 const serial = "TESTDEV4821";
 const topic = "/app/device/property/" + serial;
 const snapshot = "/app/42/" + serial + "/thing/property/get_reply";
+const setReply = "/app/42/" + serial + "/thing/property/set_reply";
 const quota = { ac: "inv.cfgAcEnabled", dc: "mppt.carState", usb: "pd.dcOutState" };
 const allOff = { "ems.lcdShowSoc": 78, "inv.cfgAcEnabled": 0, "mppt.carState": 0, "pd.dcOutState": 0 };
 
-function simulate(t: TestContext) {
+function simulate(t: TestContext, registerClock = (clock: () => number) => { t.mock.method(Date, "now", clock); }) {
   let now = 1_800_000_000_000;
-  t.mock.method(Date, "now", () => now);
+  registerClock(() => now);
   let readId: number;
   const writes: string[] = [];
   class Broker extends EventEmitter {
@@ -41,6 +42,10 @@ function simulate(t: TestContext) {
     device,
     writes,
     readId: () => readId,
+    input(kind: "live" | "snapshot" | "set", values: object, timestamp?: number | null, nestedTime?: number | null) {
+      const path = kind === "live" ? topic : kind === "snapshot" ? snapshot : setReply;
+      broker.receive(path, { id: readId, timestamp, params: values, data: { timestamp: nestedTime, sn: serial, quotaMap: values } });
+    },
     time: () => now,
     reconnect() {
       broker.emit("close");
@@ -213,4 +218,54 @@ test("snapshot freshness uses the nested observation instead of the wrapper time
   sim.snapshotReply(allOff, sim.readId(), sim.time(), sim.time() + 1_000);
   assert.equal(sim.device.state().stale, false);
   assert.equal(sim.device.state().batteryAt, sim.time());
+});
+
+test("observation-time and write eligibility matrix for all MQTT inputs and outputs", t => {
+  const kinds = ["live", "snapshot", "set"] as const;
+  const timestamps = ["absent", "before", "after", "invalid"] as const;
+  let currentTime = () => 0;
+  t.mock.method(Date, "now", () => currentTime());
+
+  for (const kind of kinds) for (const envelope of timestamps) for (const nested of timestamps) for (const output of OUTPUTS) {
+    const sim = simulate(t, clock => { currentTime = clock; });
+    const row = [kind, envelope, nested, output].join(" / ");
+    const selected = nested === "absent" ? envelope : nested;
+    const field = { "ems.lcdShowSoc": 88, [quota[output]]: 1 };
+    const values = { absent: undefined, before: sim.time() + 8_000, after: sim.time() + 12_000, invalid: null };
+
+    sim.advance(15_000);
+    sim.input(kind, field, values[envelope], values[nested]);
+    const qualifies = kind !== "set" && selected !== "invalid" && (selected !== "absent" || kind === "snapshot");
+    assert.equal(sim.device.state().stale, !qualifies, row + " initial freshness");
+    assert.equal(sim.device.state().batteryAt, qualifies ? values[selected] ?? sim.time() : null, row + " initial observation");
+    assert.equal(sim.device.state().outputs[output], qualifies ? true : null, row + " initial position");
+    if (!qualifies) {
+      assert.equal(sim.device.setOutput(output, false), false, row + " must remain paused");
+      assert.equal(sim.writes.length, 0, row + " must produce zero writes while paused");
+    }
+
+    // Start a new connection so the pre-write baseline is independent of the first phase.
+    sim.reconnect();
+    sim.snapshotReply(allOff);
+    const sentAt = sim.time() + 6_000;
+    sim.advance(6_000);
+    assert.equal(sim.device.setOutput(output, true), true, row + " explicitly requested write");
+    sim.advance(2_000);
+    const report = { absent: undefined, before: sentAt - 5_000, after: sentAt + 1_000, invalid: null };
+    sim.input(kind, field, report[envelope], report[nested]);
+    const accepted = kind !== "set" && selected !== "invalid";
+    const confirms = accepted && selected !== "before";
+    assert.equal(sim.device.state().battery, accepted ? 88 : 78, row + " reported battery value");
+    assert.equal(sim.device.state().batteryAt, accepted ? report[selected] ?? sim.time() : sentAt - 6_000, row + " report age");
+    assert.equal(sim.device.state().command.status, confirms ? "confirmed" : "pending", row + " command");
+    assert.equal(sim.writes.length, 1, row + " only the explicit write");
+
+    if (!confirms) {
+      sim.advance(1_000);
+      sim.telemetry(field, sim.time());
+      assert.equal(sim.device.state().command.status, "confirmed", row + " subsequent fresh match");
+      assert.equal(sim.writes.length, 1, row + " no retry");
+    }
+    sim.device.close();
+  }
 });

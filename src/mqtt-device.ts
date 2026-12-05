@@ -10,6 +10,20 @@ const OUTPUT_PROTOCOL = {
   usb: { quota: "pd.dcOutState", commandId: 34 },
 } satisfies Record<Output, { quota: string; commandId: number }>;
 
+function observationTime(
+  message: Record<string, unknown>,
+  data: Record<string, unknown>,
+  receivedAt: number,
+): number | null | undefined {
+  if (!Object.hasOwn(data, "timestamp") && !Object.hasOwn(message, "timestamp")) return undefined;
+  const raw = Object.hasOwn(data, "timestamp") ? data.timestamp : message.timestamp;
+  const epoch = typeof raw === "number" || typeof raw === "string" ? Number(raw) : NaN;
+  const milliseconds = epoch >= 1e12 ? epoch : epoch >= 1e9 ? epoch * 1000 : NaN;
+  if (!Number.isFinite(milliseconds) || milliseconds > receivedAt
+    || receivedAt - milliseconds >= BATTERY_STALE_MS) return null;
+  return milliseconds;
+}
+
 export function mqttDevice(
   serial: string,
   session: BrokerSession,
@@ -19,6 +33,7 @@ export function mqttDevice(
   const topic = "/app/device/property/" + serial;
   const devicePath = "/app/" + session.userId + "/" + serial + "/thing/property";
   const replyTopic = devicePath + "/get_reply";
+  const setReplyTopic = devicePath + "/set_reply";
   const snapshots = new Map<string, { requestedAt: number; forCommand: boolean }>();
   let client: MqttClient;
   let ready = false;
@@ -60,7 +75,7 @@ export function mqttDevice(
         if (!closed) events.disconnected();
       });
       client.on("message", (source, bytes, packet) => {
-        if (!ready || packet.retain || packet.dup || (source !== topic && source !== replyTopic)) return;
+        if (!ready || packet.retain || packet.dup || (source !== topic && source !== replyTopic && source !== setReplyTopic)) return;
         let message: Record<string, unknown>;
         try {
           message = object(JSON.parse(bytes.toString()));
@@ -72,14 +87,10 @@ export function mqttDevice(
           || (snapshot.sn !== undefined && snapshot.sn !== serial)
           || snapshot.online === 0 || snapshot.online === "0") return;
 
-        const rawTimestamp = source === replyTopic && Object.hasOwn(snapshot, "timestamp")
-          ? snapshot.timestamp : message.timestamp;
-        const timestamp = typeof rawTimestamp === "number" || typeof rawTimestamp === "string"
-          ? Number(rawTimestamp) : NaN;
-        const observedAt = timestamp >= 1e12 ? timestamp : timestamp >= 1e9 ? timestamp * 1000 : undefined;
         const receivedAt = Date.now();
-        if (rawTimestamp !== undefined && (observedAt === undefined || !Number.isFinite(observedAt)
-          || observedAt > receivedAt || receivedAt - observedAt >= BATTERY_STALE_MS)) return;
+        const observedAt = observationTime(message, snapshot, receivedAt);
+        // An acknowledgement is not a device reading, even when it has a timestamp.
+        if (observedAt === null || source === setReplyTopic) return;
 
         const data = source === replyTopic ? object(snapshot.quotaMap) : object(message.params);
         const battery = data["ems.lcdShowSoc"] ?? data["bmsMaster.soc"];

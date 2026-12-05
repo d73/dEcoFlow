@@ -155,6 +155,7 @@ try {
   dc = 0;
   publish(telemetry, { params: { "mppt.carState": dc } });
   await page.waitForFunction(() => document.querySelector('[data-output="dc"]').getAttribute("aria-checked") === "false");
+  assert.equal(await page.locator(".notice").isVisible(), false);
   await dcSwitch.press("Enter");
   await waitFor("Waiting for the DELTA Max");
   await page.clock.fastForward(12_100);

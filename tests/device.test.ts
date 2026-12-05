@@ -87,3 +87,22 @@ test("disconnect fails the pending write and reconnect requests only a fresh sna
   assert.deepEqual(snapshots, [false, false]);
   assert.deepEqual(writes, [["usb", true]]);
 });
+
+test("confirmation clears when the reported position changes or becomes unknown", t => {
+  const { device, events, advance } = simulate(t);
+  events.reading({ sessionSnapshot: true, battery: 50, outputs: { ac: false } });
+  device.setOutput("ac", true);
+  events.reading({ outputs: { ac: true }, readback: true });
+  assert.equal(device.state().command.status, "confirmed");
+  events.reading({ outputs: { ac: false }, readback: true });
+  assert.equal(device.state().command.status, "idle");
+  device.setOutput("ac", true);
+  events.reading({ outputs: { ac: true }, readback: true });
+  advance(BATTERY_STALE_MS - 1);
+  events.reading({ battery: 51, readback: true });
+  assert.equal(device.state().command.status, "confirmed");
+  advance(1);
+  assert.equal(device.state().stale, false);
+  assert.equal(device.state().outputs.ac, null);
+  assert.equal(device.state().command.status, "idle");
+});
