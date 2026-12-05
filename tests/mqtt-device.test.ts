@@ -46,6 +46,9 @@ test("the simulated broker accepts scoped snapshots and never receives a replaye
   broker.receive(telemetry, { sn: "OTHER001", params: { "ems.lcdShowSoc": 90 } });
   broker.receive(telemetry, { params: { "ems.lcdShowSoc": 90 } }, true);
   broker.receive("/app/device/property/OTHER001", { params: { "ems.lcdShowSoc": 90 } });
+  broker.receive(path + "/get_reply", { data: { sn: "OTHER001", quotaMap: { "ems.lcdShowSoc": 99 } } });
+  broker.receive(path + "/get_reply", { data: { online: 0, quotaMap: { "ems.lcdShowSoc": 99 } } });
+  broker.receive(telemetry, { timestamp: Date.now() - 100_000, params: { "ems.lcdShowSoc": 99 } });
   assert.equal(readings.length, 1);
 
   device.writeAc(true);
@@ -60,6 +63,10 @@ test("the simulated broker accepts scoped snapshots and never receives a replaye
   assert.equal(readings.at(-1)?.confirmsCommand, true);
   broker.receive(path + "/get_reply", { id: snapshotId, data: quota });
   assert.equal(readings.at(-1)?.confirmsCommand, false);
+  broker.receive(telemetry, { timestamp: Date.now() - 1_000, params: { "inv.cfgAcEnabled": 1 } });
+  assert.equal(readings.at(-1)?.confirmsCommand, false);
+  broker.receive(telemetry, { params: { "inv.cfgAcEnabled": 1 } });
+  assert.equal(readings.at(-1)?.confirmsCommand, true);
 
   broker.connected = false;
   broker.emit("close");
