@@ -1,3 +1,5 @@
+import type { ConnectionDiagnostic } from "./diagnostics.ts";
+
 export const BATTERY_STALE_MS = 45_000;
 export const COMMAND_TIMEOUT_MS = 12_000;
 export const COMMAND_POLL_MS = 2_000;
@@ -11,6 +13,7 @@ export interface Reading {
   outputs?: Partial<Record<Output, boolean>>;
   observedAt?: number;
   sessionSnapshot?: boolean;
+  source?: "live" | "snapshot";
   readback?: boolean;
 }
 
@@ -18,6 +21,7 @@ export interface DeviceEvents {
   connected(): void;
   disconnected(): void;
   reading(reading: Reading): void;
+  diagnostic?(update: ConnectionDiagnostic): void;
 }
 
 export interface DeviceTransport {
@@ -57,11 +61,18 @@ export class DeltaMax {
   private readonly transport: DeviceTransport;
   private readonly change: (state: DeviceState) => void;
   private readonly now: () => number;
+  private readonly diagnostic: (update: ConnectionDiagnostic) => void;
 
-  constructor(transport: DeviceTransport, change: (state: DeviceState) => void, now = Date.now) {
+  constructor(
+    transport: DeviceTransport,
+    change: (state: DeviceState) => void,
+    now = Date.now,
+    diagnostic: (update: ConnectionDiagnostic) => void = () => {},
+  ) {
     this.transport = transport;
     this.change = change;
     this.now = now;
+    this.diagnostic = diagnostic;
   }
 
   start() {
@@ -69,6 +80,7 @@ export class DeltaMax {
     this.active = true;
     this.timer = setInterval(() => this.tick(), 250);
     this.transport.start({
+      diagnostic: update => { if (this.active) this.diagnostic(update); },
       connected: () => {
         if (!this.active) return;
         this.connected = true;
@@ -95,6 +107,7 @@ export class DeltaMax {
         this.expireCommand();
         if (!Number.isFinite(observedAt) || observedAt > now || now - observedAt >= BATTERY_STALE_MS
           || (reading.observedAt !== undefined && observedAt <= this.connectedAt)) {
+          if (reading.battery !== undefined) this.diagnostic({ reason: "stale" });
           this.emit();
           return;
         }
@@ -107,10 +120,15 @@ export class DeltaMax {
           return lastAt === null || observedAt > lastAt || (available && observedAt === lastAt);
         };
 
-        if (reading.battery !== undefined && qualifies(this.batteryAt, this.batteryAvailable)) {
-          this.battery = reading.battery;
-          this.batteryAt = observedAt;
-          this.batteryAvailable = true;
+        if (reading.battery !== undefined) {
+          if (qualifies(this.batteryAt, this.batteryAvailable)) {
+            this.battery = reading.battery;
+            this.batteryAt = observedAt;
+            this.batteryAvailable = true;
+          } else {
+            this.diagnostic({ reason: reading.observedAt !== undefined ? "stale"
+              : reading.source === "snapshot" ? "no-request-id" : "no-timestamp" });
+          }
         }
         for (const output of OUTPUTS) {
           const enabled = reading.outputs?.[output];

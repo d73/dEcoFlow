@@ -1,6 +1,7 @@
 import { DeltaMax, OUTPUTS, type DeviceState, type Output } from "./device.ts";
 import { mqttDevice } from "./mqtt-device.ts";
-import { signIn } from "./session.ts";
+import { reasonText, stageText, type ConnectionDiagnostic, type ConnectionStage, type DiagnosticReason } from "./diagnostics.ts";
+import { signIn, type BrokerRoute } from "./session.ts";
 import "./style.css";
 
 const icons = {
@@ -94,6 +95,10 @@ const switches = Object.fromEntries(OUTPUTS.map(output => [
 let selectedSerial = "";
 let signInAttempt = 0;
 let device: DeltaMax | undefined;
+let lastStage: ConnectionStage | undefined;
+let brokerRoute: BrokerRoute | undefined;
+let firstReadingReason: DiagnosticReason | undefined;
+let connectionReason: DiagnosticReason | undefined;
 
 function setText(node: HTMLElement, text: string) {
   if (node.textContent !== text) node.textContent = text;
@@ -102,6 +107,29 @@ function setText(node: HTMLElement, text: string) {
 function errorMessage(node: HTMLElement, text: string) {
   setText(node, text);
   node.hidden = !text;
+}
+
+function showDiagnostic(update: ConnectionDiagnostic) {
+  if ("stage" in update) {
+    lastStage = update.stage;
+    if (update.stage === "broker-connected") connectionReason = undefined;
+  } else if (update.reason === "connection-denied" || update.reason === "subscription-denied"
+    || update.reason === "connection-unavailable" || update.reason === "device-offline") {
+    connectionReason = update.reason;
+  } else {
+    firstReadingReason ??= update.reason;
+  }
+  if (device) render(device.state());
+}
+
+function firstReadingStatus() {
+  const reason = firstReadingReason ?? connectionReason;
+  const status = reason ? reasonText[reason] : "Waiting for a battery reading…";
+  const last = lastStage ? " Last completed stage: " + stageText[lastStage] + "." : "";
+  const route = brokerRoute === "differs"
+    ? " Certification reported a different broker host or port. The configured browser broker is still in use."
+    : "";
+  return status + last + route;
 }
 
 function selectDevice() {
@@ -140,15 +168,24 @@ form.addEventListener("submit", async event => {
 
   const serial = selectedSerial;
   const attempt = ++signInAttempt;
+  lastStage = undefined;
+  brokerRoute = undefined;
+  firstReadingReason = undefined;
+  connectionReason = undefined;
   submit.disabled = true;
   setText(submit, "Signing in…");
   errorMessage(signinError, "");
   const secret = password.value;
   password.value = "";
   try {
-    const session = await signIn(email.value.trim(), secret);
+    const session = await signIn(email.value.trim(), secret, fetch, stage => {
+      if (attempt !== signInAttempt) return;
+      showDiagnostic({ stage });
+      if (stage === "sign-in") setText(submit, "Certifying broker…");
+    });
     if (attempt !== signInAttempt) return;
-    device = new DeltaMax(mqttDevice(serial, session), render);
+    brokerRoute = session.route;
+    device = new DeltaMax(mqttDevice(serial, session), render, Date.now, showDiagnostic);
     device.start();
     setText(element("#masked-serial"), "··· " + serial.slice(-4));
     render(device.state());
@@ -160,8 +197,9 @@ form.addEventListener("submit", async event => {
     if (attempt !== signInAttempt) return;
     device?.close();
     device = undefined;
-    errorMessage(signinError, error instanceof Error && error.message.startsWith("EcoFlow ")
-      ? error.message : "Could not start the EcoFlow session.");
+    const message = error instanceof Error && error.message.startsWith("EcoFlow ")
+      ? error.message : "Could not start the EcoFlow session.";
+    errorMessage(signinError, message + (lastStage ? " Last completed stage: " + stageText[lastStage] + "." : ""));
     password.focus();
   } finally {
     if (attempt === signInAttempt) resetSubmit();
@@ -216,8 +254,10 @@ function render(state: DeviceState) {
     (state.stale ? "Last known battery: " : "Battery: ") + shownBattery + "%");
   setText(chargeLabel, state.stale && state.battery !== null ? "Last known" : "Battery");
   connection.dataset.kind = state.stale ? "stale" : "live";
+  if (state.batteryAt === null) connection.setAttribute("aria-live", "polite");
+  else connection.removeAttribute("aria-live");
   setText(connection, state.batteryAt === null
-    ? "Waiting for a battery reading…"
+    ? firstReadingStatus()
     : state.stale
       ? "⚠ Stale · last reading " + age(state.batteryAt) + (state.connected ? "" : " · reconnecting…")
       : "● Live · updated " + age(state.batteryAt));

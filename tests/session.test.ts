@@ -12,7 +12,7 @@ test("sign-in precedes certification and returns only in-memory broker credentia
   };
 
   assert.deepEqual(await signIn("demo@example.invalid", "example-🔋", fakeFetch), {
-    userId: "1234", username: "mock-broker-account", password: "mock-broker-password",
+    userId: "1234", username: "mock-broker-account", password: "mock-broker-password", route: "not-reported",
   });
   assert.deepEqual(calls.map(call => new URL(call.url).pathname), ["/auth/login", "/iot-auth/app/certification"]);
   assert.equal(calls[0].options?.method, "POST");
@@ -44,4 +44,28 @@ test("a failed certification does not expose the login token or service error", 
     throw new Error("mock-login-token");
   }), { message: "EcoFlow broker certification failed." });
   assert.equal(calls, 2);
+});
+
+test("certification reports only a broker routing category and sign-in reports both stages", async () => {
+  const variations = [
+    { certification: { url: "mqtt-e.ecoflow.com", port: "8084" }, expected: "matches" },
+    { certification: { url: "mqtt-e.ecoflow.com", port: 8883 }, expected: "differs" },
+    { certification: { url: "wss://other.example.invalid:8084/mqtt" }, expected: "differs" },
+    { certification: { url: "wss://mqtt-e.ecoflow.com:8084/mqtt" }, expected: "matches" },
+    { certification: { url: "wss://mqtt-e.ecoflow.com:443/mqtt" }, expected: "differs" },
+    { certification: { url: "mqtt-e.ecoflow.com:443" }, expected: "differs" },
+    { certification: { port: 8883 }, expected: "differs" },
+    { certification: { url: "mqtt-e.ecoflow.com" }, expected: "not-reported" },
+  ];
+  for (const { certification, expected } of variations) {
+    const stages: string[] = [];
+    const session = await signIn("demo@example.invalid", "example", async url => {
+      const isLogin = new URL(String(url)).pathname === "/auth/login";
+      return Response.json({ message: "Success", data: isLogin
+        ? { token: "test-token", user: { userId: 42 } }
+        : { certificateAccount: "demo", certificatePassword: "example", ...certification } });
+    }, stage => stages.push(stage));
+    assert.deepEqual(stages, ["sign-in", "certification"]);
+    assert.deepEqual(session, { userId: "42", username: "demo", password: "example", route: expected });
+  }
 });
