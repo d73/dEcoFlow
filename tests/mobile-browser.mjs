@@ -242,6 +242,9 @@ try {
     }
     assert.equal(requests - firstRequest, requestCount, scenario + " snapshot requests");
     assert.equal(writes.length - firstWrite, 0, scenario + " broker writes");
+    if (["connection-denied", "unidentified-snapshot", "matching-snapshot"].includes(scenario)) {
+      await screenshot("job190-diag-" + scenario);
+    }
     await page.getByRole("button", { name: "Sign out" }).click();
     await page.getByRole("button", { name: "Sign in" }).waitFor();
   }
