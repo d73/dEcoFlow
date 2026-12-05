@@ -1,87 +1,89 @@
 import assert from "node:assert/strict";
 import { test, type TestContext } from "node:test";
 import {
-  BATTERY_STALE_MS, COMMAND_POLL_MS, COMMAND_TIMEOUT_MS, DeltaMax,
-  type DeviceEvents, type DeviceTransport,
+  BATTERY_STALE_MS, COMMAND_POLL_MS, COMMAND_TIMEOUT_MS, DeltaMax, OUTPUTS,
+  type DeviceEvents, type DeviceTransport, type Output,
 } from "../src/device.ts";
 
 function simulate(t: TestContext) {
   let events!: DeviceEvents;
-  const writes: boolean[] = [];
+  const writes: Array<[Output, boolean]> = [];
   const snapshots: boolean[] = [];
   let now = 0;
   const transport: DeviceTransport = {
     start(callbacks) { events = callbacks; events.connected(); },
     close() {},
     snapshot(forCommand) { snapshots.push(forCommand); },
-    writeAc(enabled) { writes.push(enabled); },
+    writeOutput(output, enabled) { writes.push([output, enabled]); },
   };
   const device = new DeltaMax(transport, () => {}, () => now);
   device.start();
   t.after(() => device.close());
-  return {
-    device, events, writes, snapshots,
-    advance(ms: number) { now += ms; device.tick(); },
-  };
+  return { device, events, writes, snapshots, advance(ms: number) { now += ms; device.tick(); } };
 }
 
-test("battery updates and becomes stale independent of AC-only traffic", t => {
+test("all switches pause when battery is stale and each requires a known position", t => {
   const { device, events, advance } = simulate(t);
   assert.equal(device.state().battery, null);
   assert.equal(device.state().stale, true);
-  assert.equal(device.setAc(true), false);
-  events.reading({ battery: 76 });
+  events.reading({ battery: 76, outputs: { ac: false } });
   assert.equal(device.state().battery, 76);
+  assert.equal(device.setOutput("dc", true), false);
   advance(BATTERY_STALE_MS - 1);
-  events.reading({ ac: false });
+  events.reading({ outputs: { dc: false, usb: false } });
   assert.equal(device.state().stale, false);
   advance(1);
   assert.equal(device.state().stale, true);
-  assert.equal(device.setAc(true), false);
+  for (const output of OUTPUTS) assert.equal(device.setOutput(output, true), false);
 });
 
-test("AC on and off each require a matching new snapshot for the command", t => {
-  const { device, events, writes, snapshots, advance } = simulate(t);
-  events.reading({ battery: 50, ac: false });
-  assert.equal(device.setAc(true), true);
-  assert.equal(device.setAc(false), false);
-  events.reading({ ac: true });
-  assert.equal(device.state().command.status, "pending");
-  advance(COMMAND_POLL_MS);
-  assert.equal(snapshots.at(-1), true);
-  events.reading({ ac: false, confirmsCommand: true });
-  assert.equal(device.state().command.status, "pending");
-  events.reading({ ac: true, confirmsCommand: true });
-  assert.deepEqual(device.state().command, { status: "confirmed", enabled: true });
-  assert.equal(device.setAc(false), true);
-  advance(COMMAND_POLL_MS);
-  events.reading({ ac: false, confirmsCommand: true });
-  assert.deepEqual(device.state().command, { status: "confirmed", enabled: false });
-  assert.deepEqual(writes, [true, false]);
-});
+for (const output of OUTPUTS) {
+  test(output + " confirms both directions only from a fresh report for that output", t => {
+    const { device, events, writes, snapshots, advance } = simulate(t);
+    const other = output === "ac" ? "dc" : "ac";
+    events.reading({ battery: 50, outputs: { [output]: false, [other]: false } });
+    assert.equal(device.setOutput(output, true), true);
+    assert.equal(device.setOutput(other, true), false);
+    events.reading({ outputs: { [output]: true } });
+    assert.equal(device.state().command.status, "pending");
+    advance(COMMAND_POLL_MS);
+    assert.equal(snapshots.at(-1), true);
+    events.reading({ outputs: { [output]: false, [other]: true }, confirmsCommand: true });
+    assert.equal(device.state().command.status, "pending");
+    events.reading({ outputs: { [output]: true }, confirmsCommand: true });
+    assert.deepEqual(device.state().command, { status: "confirmed", output, enabled: true });
+    assert.equal(device.setOutput(output, false), true);
+    advance(COMMAND_POLL_MS);
+    events.reading({ outputs: { [output]: false }, confirmsCommand: true });
+    assert.deepEqual(device.state().command, { status: "confirmed", output, enabled: false });
+    assert.deepEqual(writes, [[output, true], [output, false]]);
+  });
+}
 
-test("missing and mismatched observations fail at the deadline", t => {
-  const { device, events, advance } = simulate(t);
-  events.reading({ battery: 50 });
-  device.setAc(true);
-  events.reading({ ac: false, confirmsCommand: true });
+test("timeout returns to the reported position and a late report cannot confirm", t => {
+  const { device, events, writes, advance } = simulate(t);
+  events.reading({ battery: 50, outputs: { dc: false } });
+  device.setOutput("dc", true);
+  events.reading({ outputs: { dc: false }, confirmsCommand: true });
   advance(COMMAND_TIMEOUT_MS);
-  events.reading({ ac: true, confirmsCommand: true });
-  assert.deepEqual(device.state().command, { status: "failed", enabled: true });
-  device.setAc(false);
-  advance(COMMAND_TIMEOUT_MS);
-  assert.deepEqual(device.state().command, { status: "failed", enabled: false });
+  assert.equal(device.state().outputs.dc, false);
+  assert.deepEqual(device.state().command, { status: "failed", output: "dc", enabled: true });
+  events.reading({ outputs: { dc: true }, confirmsCommand: true });
+  assert.equal(device.state().outputs.dc, true);
+  assert.equal(device.state().command.status, "failed");
+  assert.deepEqual(writes, [["dc", true]]);
 });
 
-test("disconnect fails the pending write and reconnect requests only a new snapshot", t => {
+test("disconnect fails the pending write and reconnect requests only a fresh snapshot", t => {
   const { device, events, snapshots, writes } = simulate(t);
-  events.reading({ battery: 50 });
-  device.setAc(true);
+  events.reading({ battery: 50, outputs: { usb: false } });
+  device.setOutput("usb", true);
   events.disconnected();
   assert.equal(device.state().stale, true);
   assert.equal(device.state().command.status, "failed");
+  assert.equal(device.state().outputs.usb, null);
   events.connected();
   assert.equal(device.state().stale, true);
   assert.deepEqual(snapshots, [false, false]);
-  assert.deepEqual(writes, [true]);
+  assert.deepEqual(writes, [["usb", true]]);
 });

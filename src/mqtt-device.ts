@@ -1,8 +1,14 @@
 import { connect, type IClientOptions, type MqttClient } from "mqtt";
-import { BATTERY_STALE_MS, type DeviceEvents, type DeviceTransport } from "./device.ts";
+import { BATTERY_STALE_MS, OUTPUTS, type DeviceEvents, type DeviceTransport, type Output, type Reading } from "./device.ts";
 import { object, type BrokerSession } from "./session.ts";
 
 const BROKER = "wss://mqtt-e.ecoflow.com:8084/mqtt";
+
+const OUTPUT_PROTOCOL = {
+  ac: { quota: "inv.cfgAcEnabled", commandId: 66 },
+  dc: { quota: "mppt.carState", commandId: 81 },
+  usb: { quota: "pd.dcOutState", commandId: 34 },
+} satisfies Record<Output, { quota: string; commandId: number }>;
 
 export function mqttDevice(
   serial: string,
@@ -73,7 +79,12 @@ export function mqttDevice(
 
         const data = source === replyTopic ? object(snapshot.quotaMap) : object(message.params);
         const battery = data["ems.lcdShowSoc"] ?? data["bmsMaster.soc"];
-        const ac = data["inv.cfgAcEnabled"];
+        const outputs: NonNullable<Reading["outputs"]> = {};
+        for (const output of OUTPUTS) {
+          const value = data[OUTPUT_PROTOCOL[output].quota];
+          if (value === 0 || value === false) outputs[output] = false;
+          if (value === 1 || value === true) outputs[output] = true;
+        }
         const correlated = source === replyTopic && commandReads.delete(String(message.id));
         // Some snapshot replies omit request IDs. An unsolicited snapshot alone cannot confirm a write.
         const liveAfterWrite = source === topic && (observedAt ?? Date.now()) >= commandAt;
@@ -81,7 +92,7 @@ export function mqttDevice(
         events.reading({
           battery: typeof battery === "number" && Number.isFinite(battery) && battery >= 0 && battery <= 100
             ? battery : undefined,
-          ac: ac === true || ac === 1 ? true : ac === false || ac === 0 ? false : undefined,
+          outputs,
           confirmsCommand,
         });
       });
@@ -109,7 +120,7 @@ export function mqttDevice(
       }), { qos: 0, retain: false });
     },
 
-    writeAc(enabled) {
+    writeOutput(output, enabled) {
       if (!ready || !client.connected) throw new Error("EcoFlow is disconnected.");
       commandReads.clear();
       commandAt = Date.now();
@@ -119,7 +130,7 @@ export function mqttDevice(
         from: "Android",
         moduleType: 0,
         operateType: "TCP",
-        params: { id: 66, enabled: enabled ? 1 : 0 },
+        params: { id: OUTPUT_PROTOCOL[output].commandId, enabled: enabled ? 1 : 0 },
       }), { qos: 0, retain: false });
     },
   };

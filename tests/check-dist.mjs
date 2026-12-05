@@ -14,7 +14,7 @@ const forbidden = [
   /-----BEGIN [A-Z ]*PRIVATE KEY-----/,
   /(?:ECOFLOW_(?:EMAIL|PASSWORD|TOKEN|SERIAL)|DEVICE_SN)\s*=/i,
   /config[/\\]secrets|ecoflow\.txt/i,
-  /mock-login-token|mock-broker-password|TEST0001/,
+  /mock-login-token|mock-broker-password|TEST0001|TESTDEV4821|browser-fixture-only|browser-test-token|browser-test-broker/,
 ];
 for (const path of ["index.html", ...assets.map(name => join("assets", name))]) {
   if (!/\.(?:html|css|js|svg)$/.test(path)) continue;

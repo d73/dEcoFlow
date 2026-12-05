@@ -24,6 +24,8 @@ jobs:
       - run: npm test
       - run: npm run build
       - run: node tests/check-dist.mjs
+      - run: npx playwright install --with-deps chromium
+      - run: node tests/mobile-browser.mjs
       - uses: actions/upload-pages-artifact@v4
         if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main'
         with:

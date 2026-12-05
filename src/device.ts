@@ -3,9 +3,12 @@ export const COMMAND_TIMEOUT_MS = 12_000;
 export const COMMAND_POLL_MS = 2_000;
 const BATTERY_POLL_MS = 15_000;
 
+export const OUTPUTS = ["ac", "dc", "usb"] as const;
+export type Output = typeof OUTPUTS[number];
+
 export interface Reading {
   battery?: number;
-  ac?: boolean;
+  outputs?: Partial<Record<Output, boolean>>;
   confirmsCommand?: boolean;
 }
 
@@ -19,17 +22,19 @@ export interface DeviceTransport {
   start(events: DeviceEvents): void;
   close(): void;
   snapshot(forCommand: boolean): void;
-  writeAc(enabled: boolean): void;
+  writeOutput(output: Output, enabled: boolean): void;
 }
 
 type Command =
   | { status: "idle" }
-  | { status: "pending" | "confirmed" | "failed"; enabled: boolean };
+  | { status: "pending" | "confirmed" | "failed"; output: Output; enabled: boolean };
 
 export interface DeviceState {
   connected: boolean;
   battery: number | null;
+  batteryAt: number | null;
   stale: boolean;
+  outputs: Record<Output, boolean | null>;
   command: Command;
 }
 
@@ -37,6 +42,8 @@ export class DeltaMax {
   private connected = false;
   private battery: number | null = null;
   private batteryAt: number | null = null;
+  private batteryAvailable = false;
+  private reports: Partial<Record<Output, { enabled: boolean; receivedAt: number }>> = {};
   private command: Command = { status: "idle" };
   private deadline = 0;
   private nextRead = 0;
@@ -68,18 +75,26 @@ export class DeltaMax {
       disconnected: () => {
         if (!this.active) return;
         this.connected = false;
-        this.batteryAt = null;
+        this.batteryAvailable = false;
+        this.reports = {};
         this.failCommand();
         this.emit();
       },
       reading: reading => {
         if (!this.active || !this.connected) return;
+        const now = this.now();
         if (reading.battery !== undefined) {
           this.battery = reading.battery;
-          this.batteryAt = this.now();
+          this.batteryAt = now;
+          this.batteryAvailable = true;
+        }
+        for (const output of OUTPUTS) {
+          const enabled = reading.outputs?.[output];
+          if (enabled !== undefined) this.reports[output] = { enabled, receivedAt: now };
         }
         this.expireCommand();
-        if (this.command.status === "pending" && reading.confirmsCommand && reading.ac === this.command.enabled) {
+        if (this.command.status === "pending" && reading.confirmsCommand
+          && reading.outputs?.[this.command.output] === this.command.enabled) {
           this.command = { ...this.command, status: "confirmed" };
         }
         this.emit();
@@ -94,26 +109,38 @@ export class DeltaMax {
     this.connected = false;
     this.battery = null;
     this.batteryAt = null;
+    this.batteryAvailable = false;
+    this.reports = {};
     this.command = { status: "idle" };
   }
 
   state(): DeviceState {
+    const now = this.now();
+    const position = (output: Output) => {
+      const report = this.reports[output];
+      return report && now - report.receivedAt < BATTERY_STALE_MS ? report.enabled : null;
+    };
     return {
       connected: this.connected,
       battery: this.battery,
-      stale: this.batteryAt === null || this.now() - this.batteryAt >= BATTERY_STALE_MS,
+      batteryAt: this.batteryAt,
+      stale: !this.batteryAvailable || this.batteryAt === null || now - this.batteryAt >= BATTERY_STALE_MS,
+      outputs: { ac: position("ac"), dc: position("dc"), usb: position("usb") },
       command: this.command,
     };
   }
 
-  setAc(enabled: boolean): boolean {
-    if (!this.connected || this.command.status === "pending" || this.state().stale) return false;
-    this.command = { status: "pending", enabled };
+  setOutput(output: Output, enabled: boolean): boolean {
+    const state = this.state();
+    if (!state.connected || state.stale || state.outputs[output] === null || state.command.status === "pending") {
+      return false;
+    }
+    this.command = { status: "pending", output, enabled };
     this.deadline = this.now() + COMMAND_TIMEOUT_MS;
     this.nextRead = this.now() + COMMAND_POLL_MS;
     this.emit();
     try {
-      this.transport.writeAc(enabled);
+      this.transport.writeOutput(output, enabled);
     } catch {
       this.failCommand();
       this.emit();

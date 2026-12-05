@@ -51,7 +51,7 @@ test("the simulated broker accepts scoped snapshots and never receives a replaye
   broker.receive(telemetry, { timestamp: Date.now() - 100_000, params: { "ems.lcdShowSoc": 99 } });
   assert.equal(readings.length, 1);
 
-  device.writeAc(true);
+  device.writeOutput("ac", true);
   assert.deepEqual(messages[1].payload.params, { id: 66, enabled: 1 });
   assert.equal(messages[1].qos, 0);
   device.snapshot(true);
@@ -70,9 +70,15 @@ test("the simulated broker accepts scoped snapshots and never receives a replaye
 
   broker.connected = false;
   broker.emit("close");
-  assert.throws(() => device.writeAc(false), /disconnected/);
+  assert.throws(() => device.writeOutput("ac", false), /disconnected/);
   broker.connected = true;
   broker.emit("connect");
   assert.deepEqual(messages.map(message => message.topic), [path + "/get", path + "/set", path + "/get", path + "/get"]);
+  device.writeOutput("dc", false);
+  device.writeOutput("usb", true);
+  assert.deepEqual(messages.at(-2)?.payload.params, { id: 81, enabled: 0 });
+  assert.deepEqual(messages.at(-1)?.payload.params, { id: 34, enabled: 1 });
+  broker.receive(telemetry, { params: { "inv.cfgAcEnabled": 0, "mppt.carState": 1, "pd.dcOutState": 0 } });
+  assert.deepEqual(readings.at(-1)?.outputs, { ac: false, dc: true, usb: false });
   device.close();
 });
