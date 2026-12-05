@@ -58,15 +58,16 @@ test("the simulated broker accepts scoped snapshots and never receives a replaye
   const snapshotId = messages[2].payload.id;
   const quota = { quotaMap: { "inv.cfgAcEnabled": 1 } };
   broker.receive(path + "/get_reply", { id: 3, data: quota });
-  assert.equal(readings.at(-1)?.confirmsCommand, false);
+  assert.equal(readings.at(-1)?.readback, false);
   broker.receive(path + "/get_reply", { id: String(snapshotId), data: quota });
-  assert.equal(readings.at(-1)?.confirmsCommand, true);
+  assert.equal(readings.at(-1)?.readback, true);
   broker.receive(path + "/get_reply", { id: snapshotId, data: quota });
-  assert.equal(readings.at(-1)?.confirmsCommand, false);
-  broker.receive(telemetry, { timestamp: Date.now() - 1_000, params: { "inv.cfgAcEnabled": 1 } });
-  assert.equal(readings.at(-1)?.confirmsCommand, false);
+  assert.equal(readings.at(-1)?.readback, false);
+  const observedAt = Date.now() - 1_000;
+  broker.receive(telemetry, { timestamp: observedAt, params: { "inv.cfgAcEnabled": 1 } });
+  assert.equal(readings.at(-1)?.observedAt, observedAt);
   broker.receive(telemetry, { params: { "inv.cfgAcEnabled": 1 } });
-  assert.equal(readings.at(-1)?.confirmsCommand, true);
+  assert.equal(readings.at(-1)?.readback, true);
 
   broker.connected = false;
   broker.emit("close");

@@ -9,7 +9,8 @@ export type Output = typeof OUTPUTS[number];
 export interface Reading {
   battery?: number;
   outputs?: Partial<Record<Output, boolean>>;
-  confirmsCommand?: boolean;
+  observedAt?: number;
+  readback?: boolean;
 }
 
 export interface DeviceEvents {
@@ -43,8 +44,9 @@ export class DeltaMax {
   private battery: number | null = null;
   private batteryAt: number | null = null;
   private batteryAvailable = false;
-  private reports: Partial<Record<Output, { enabled: boolean; receivedAt: number }>> = {};
+  private reports: Partial<Record<Output, { enabled: boolean; observedAt: number; available: boolean }>> = {};
   private command: Command = { status: "idle" };
+  private sentAt = 0;
   private deadline = 0;
   private nextRead = 0;
   private timer: ReturnType<typeof setInterval> | undefined;
@@ -76,26 +78,37 @@ export class DeltaMax {
         if (!this.active) return;
         this.connected = false;
         this.batteryAvailable = false;
-        this.reports = {};
+        for (const output of OUTPUTS) {
+          const report = this.reports[output];
+          if (report) report.available = false;
+        }
         this.failCommand();
         this.emit();
       },
       reading: reading => {
         if (!this.active || !this.connected) return;
         const now = this.now();
-        if (reading.battery !== undefined) {
+        const observedAt = reading.observedAt ?? now;
+        this.expireCommand();
+        if (!Number.isFinite(observedAt) || observedAt > now || now - observedAt >= BATTERY_STALE_MS) {
+          this.emit();
+          return;
+        }
+
+        if (reading.battery !== undefined && (this.batteryAt === null || observedAt >= this.batteryAt)) {
           this.battery = reading.battery;
-          this.batteryAt = now;
+          this.batteryAt = observedAt;
           this.batteryAvailable = true;
         }
         for (const output of OUTPUTS) {
           const enabled = reading.outputs?.[output];
-          if (enabled !== undefined) this.reports[output] = { enabled, receivedAt: now };
-        }
-        this.expireCommand();
-        if (this.command.status === "pending" && reading.confirmsCommand
-          && reading.outputs?.[this.command.output] === this.command.enabled) {
-          this.command = { ...this.command, status: "confirmed" };
+          if (enabled === undefined || observedAt < (this.reports[output]?.observedAt ?? -Infinity)) continue;
+          this.reports[output] = { enabled, observedAt, available: true };
+
+          if (this.command.status === "pending" && this.command.output === output && this.command.enabled === enabled
+            && reading.readback && (reading.observedAt === undefined || observedAt > this.sentAt)) {
+            this.command = { ...this.command, status: "confirmed" };
+          }
         }
         this.emit();
       },
@@ -118,7 +131,7 @@ export class DeltaMax {
     const now = this.now();
     const position = (output: Output) => {
       const report = this.reports[output];
-      return report && now - report.receivedAt < BATTERY_STALE_MS ? report.enabled : null;
+      return report?.available && now - report.observedAt < BATTERY_STALE_MS ? report.enabled : null;
     };
     return {
       connected: this.connected,
@@ -136,16 +149,17 @@ export class DeltaMax {
       return false;
     }
     this.command = { status: "pending", output, enabled };
-    this.deadline = this.now() + COMMAND_TIMEOUT_MS;
-    this.nextRead = this.now() + COMMAND_POLL_MS;
-    this.emit();
     try {
+      this.sentAt = this.now();
+      this.deadline = this.sentAt + COMMAND_TIMEOUT_MS;
+      this.nextRead = this.sentAt + COMMAND_POLL_MS;
       this.transport.writeOutput(output, enabled);
     } catch {
       this.failCommand();
       this.emit();
       return false;
     }
+    this.emit();
     return true;
   }
 

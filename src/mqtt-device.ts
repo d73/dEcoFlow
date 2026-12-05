@@ -23,7 +23,6 @@ export function mqttDevice(
   let client: MqttClient;
   let ready = false;
   let closed = false;
-  let commandAt = Number.POSITIVE_INFINITY;
   let requestId = 100_000_000 + crypto.getRandomValues(new Uint32Array(1))[0] % 700_000_000;
 
   return {
@@ -73,9 +72,13 @@ export function mqttDevice(
           || (snapshot.sn !== undefined && snapshot.sn !== serial)
           || snapshot.online === 0 || snapshot.online === "0") return;
 
-        const timestamp = Number(message.timestamp ?? snapshot.timestamp);
-        const observedAt = timestamp >= 1e12 ? timestamp : timestamp >= 1e9 ? timestamp * 1000 : null;
-        if (observedAt !== null && Date.now() - observedAt >= BATTERY_STALE_MS) return;
+        const rawTimestamp = message.timestamp ?? snapshot.timestamp;
+        const timestamp = typeof rawTimestamp === "number" || typeof rawTimestamp === "string"
+          ? Number(rawTimestamp) : NaN;
+        const observedAt = timestamp >= 1e12 ? timestamp : timestamp >= 1e9 ? timestamp * 1000 : undefined;
+        const receivedAt = Date.now();
+        if (rawTimestamp !== undefined && (observedAt === undefined || !Number.isFinite(observedAt)
+          || observedAt > receivedAt || receivedAt - observedAt >= BATTERY_STALE_MS)) return;
 
         const data = source === replyTopic ? object(snapshot.quotaMap) : object(message.params);
         const battery = data["ems.lcdShowSoc"] ?? data["bmsMaster.soc"];
@@ -87,13 +90,12 @@ export function mqttDevice(
         }
         const correlated = source === replyTopic && commandReads.delete(String(message.id));
         // Some snapshot replies omit request IDs. An unsolicited snapshot alone cannot confirm a write.
-        const liveAfterWrite = source === topic && (observedAt ?? Date.now()) >= commandAt;
-        const confirmsCommand = correlated || liveAfterWrite;
         events.reading({
           battery: typeof battery === "number" && Number.isFinite(battery) && battery >= 0 && battery <= 100
             ? battery : undefined,
           outputs,
-          confirmsCommand,
+          observedAt,
+          readback: correlated || source === topic,
         });
       });
     },
@@ -123,7 +125,6 @@ export function mqttDevice(
     writeOutput(output, enabled) {
       if (!ready || !client.connected) throw new Error("EcoFlow is disconnected.");
       commandReads.clear();
-      commandAt = Date.now();
       client.publish(devicePath + "/set", JSON.stringify({
         id: String(++requestId),
         version: "1.0",
