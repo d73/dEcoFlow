@@ -1,0 +1,13 @@
+/config/
+.env
+.env.*
+*.env
+*.env.*
+*credentials*
+*secrets*
+*.pem
+*.key
+*.pfx
+*.p12
+node_modules/
+dist/
