@@ -33,7 +33,6 @@ export function mqttDevice(
   const topic = "/app/device/property/" + serial;
   const devicePath = "/app/" + session.userId + "/" + serial + "/thing/property";
   const replyTopic = devicePath + "/get_reply";
-  const setReplyTopic = devicePath + "/set_reply";
   const snapshots = new Map<string, { requestedAt: number; forCommand: boolean }>();
   let client: MqttClient;
   let ready = false;
@@ -75,7 +74,8 @@ export function mqttDevice(
         if (!closed) events.disconnected();
       });
       client.on("message", (source, bytes, packet) => {
-        if (!ready || packet.retain || packet.dup || (source !== topic && source !== replyTopic && source !== setReplyTopic)) return;
+        // Only live telemetry and snapshot replies can report a physical state.
+        if (!ready || packet.retain || packet.dup || (source !== topic && source !== replyTopic)) return;
         let message: Record<string, unknown>;
         try {
           message = object(JSON.parse(bytes.toString()));
@@ -89,8 +89,7 @@ export function mqttDevice(
 
         const receivedAt = Date.now();
         const observedAt = observationTime(message, snapshot, receivedAt);
-        // An acknowledgement is not a device reading, even when it has a timestamp.
-        if (observedAt === null || source === setReplyTopic) return;
+        if (observedAt === null) return;
 
         const data = source === replyTopic ? object(snapshot.quotaMap) : object(message.params);
         const battery = data["ems.lcdShowSoc"] ?? data["bmsMaster.soc"];
