@@ -57,6 +57,7 @@ try {
     return route.fulfill({ headers, json: { message: "Success", data: {
       certificateAccount: "browser-test-broker", certificatePassword: "browser-test-broker-password",
       ...(diagnosis === "unidentified-snapshot" ? { url: "untrusted-broker.example.invalid", port: 8883 } : {}),
+      ...(diagnosis === "explicit-wss-port" ? { url: "wss://mqtt-e.ecoflow.com:443/mqtt" } : {}),
     } } });
   });
 
@@ -95,11 +96,22 @@ try {
             if (diagnosis === "untimestamped-live") {
               publish(telemetry, { params: quotaMap });
             } else {
-              const id = diagnosis === "unidentified-snapshot" ? undefined : message.id;
+              if (diagnosis === "wrong-output-before-battery") {
+                publish(telemetry, { sn: "OTHERDEV123", params: { "pd.dcOutState": 1 } });
+              }
+              if (diagnosis === "offline-output-before-battery") {
+                publish(telemetry, { params: { "pd.dcOutState": 1 }, data: { sn: serial, online: 0 } });
+              }
+              if (diagnosis === "offline-snapshot-before-battery") {
+                publish(prefix + "/get_reply", { id: message.id, data: { sn: serial, online: 0 } });
+              }
+              const unidentified = ["unidentified-snapshot", "wrong-output-before-battery",
+                "offline-output-before-battery", "offline-snapshot-before-battery", "explicit-wss-port"].includes(diagnosis);
+              const id = unidentified ? undefined : message.id;
               const timestamp = diagnosis === "stale" ? 1_700_000_000_000 : diagnosis === "invalid-time" ? "invalid" : undefined;
               const sn = diagnosis === "wrong-device" ? "OTHERDEV123" : serial;
               publish(prefix + "/get_reply", { id, data: {
-                timestamp, sn, online: diagnosis === "offline" ? 0 : 1, quotaMap,
+                timestamp, sn, online: diagnosis === "offline" ? 0 : 1, quotaMap: diagnosis === "offline" ? undefined : quotaMap,
               } });
               if (diagnosis === "wrong-device") {
                 publish(prefix + "/get_reply", { id, data: { sn: serial, online: 0 } });
@@ -206,6 +218,10 @@ try {
     ["offline", "EcoFlow reports the device is offline.", "Battery snapshot requested", 1],
     ["untimestamped-live", "Reading rejected: no observation timestamp.", "Battery snapshot requested", 1],
     ["unidentified-snapshot", "Reading rejected: no matching snapshot request ID.", "Battery snapshot requested", 1],
+    ["wrong-output-before-battery", "Reading rejected: no matching snapshot request ID.", "Battery snapshot requested", 1],
+    ["offline-output-before-battery", "Reading rejected: no matching snapshot request ID.", "Battery snapshot requested", 1],
+    ["offline-snapshot-before-battery", "Reading rejected: no matching snapshot request ID.", "Battery snapshot requested", 1],
+    ["explicit-wss-port", "Reading rejected: no matching snapshot request ID.", "Battery snapshot requested", 1],
     ["stale", "Reading rejected: the observation is stale.", "Battery snapshot requested", 1],
     ["wrong-device", "Reading rejected: it identifies a different device.", "Battery snapshot requested", 1],
     ["invalid-time", "Reading rejected: the observation timestamp is invalid.", "Battery snapshot requested", 1],
@@ -233,11 +249,11 @@ try {
     } else {
       assert(await page.getByRole("img", { name: "Battery: 67%" }).isVisible());
     }
-    if (scenario === "unidentified-snapshot") {
+    if (scenario === "unidentified-snapshot" || scenario === "explicit-wss-port") {
       assert(status.includes("different broker host or port"));
     }
     for (const sensitive of [serial, "OTHERDEV123", "browser-test-token", "browser-test-broker",
-      "browser-fixture-only", "untrusted-broker.example.invalid", "8883"]) {
+      "browser-fixture-only", "untrusted-broker.example.invalid", "8883", "mqtt-e.ecoflow.com", ":443"]) {
       assert(!status.includes(sensitive), scenario + " diagnostic disclosure");
     }
     assert.equal(requests - firstRequest, requestCount, scenario + " snapshot requests");

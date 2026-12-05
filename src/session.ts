@@ -13,7 +13,9 @@ function brokerRoute(certification: Record<string, unknown>): BrokerRoute {
       const name = certification.url.trim();
       const advertised = new URL(name.includes("://") ? name : "wss://" + name);
       namedHost = advertised.hostname;
-      namedUrlPort = advertised.port;
+      // A diagnostic-only scheme has no default port, so parsing preserves an explicit :443.
+      const authority = name.replace(/^[a-z][a-z0-9+.-]*:\/\//i, "");
+      namedUrlPort = new URL("ecoflow-diagnostic://" + authority).port;
     } catch {
       // An unparseable address does not establish an alternate route.
     }

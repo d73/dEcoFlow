@@ -114,7 +114,7 @@ function showDiagnostic(update: ConnectionDiagnostic) {
     lastStage = update.stage;
     if (update.stage === "broker-connected") connectionReason = undefined;
   } else if (update.reason === "connection-denied" || update.reason === "subscription-denied"
-    || update.reason === "connection-unavailable") {
+    || update.reason === "connection-unavailable" || update.reason === "device-offline") {
     connectionReason = update.reason;
   } else {
     firstReadingReason ??= update.reason;

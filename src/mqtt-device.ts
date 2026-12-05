@@ -100,20 +100,24 @@ export function mqttDevice(
           return;
         }
         const snapshot = object(message.data);
-        if ((message.sn !== undefined && message.sn !== serial)
-          || (snapshot.sn !== undefined && snapshot.sn !== serial)) {
-          events.diagnostic?.({ reason: "wrong-serial" });
-          return;
-        }
-        if (snapshot.online === 0 || snapshot.online === "0") {
-          events.diagnostic?.({ reason: "device-offline" });
-          return;
-        }
-
         const data = source === replyTopic ? object(snapshot.quotaMap) : object(message.params);
         const battery = data["ems.lcdShowSoc"] ?? data["bmsMaster.soc"];
         const hasBattery = typeof battery === "number" && Number.isFinite(battery) && battery >= 0 && battery <= 100;
         const receivedAt = Date.now();
+        const snapshotId = String(message.id);
+        const request = source === replyTopic ? snapshots.get(snapshotId) : undefined;
+        const sessionSnapshot = request !== undefined && receivedAt - request.requestedAt < BATTERY_STALE_MS;
+
+        if ((message.sn !== undefined && message.sn !== serial)
+          || (snapshot.sn !== undefined && snapshot.sn !== serial)) {
+          if (hasBattery) events.diagnostic?.({ reason: "wrong-serial" });
+          return;
+        }
+        if (snapshot.online === 0 || snapshot.online === "0") {
+          if (hasBattery || sessionSnapshot) events.diagnostic?.({ reason: "device-offline" });
+          return;
+        }
+
         const observedAt = observationTime(message, snapshot, receivedAt);
         if (typeof observedAt === "string") {
           if (hasBattery) events.diagnostic?.({ reason: observedAt });
@@ -125,10 +129,7 @@ export function mqttDevice(
           if (value === 0 || value === false) outputs[output] = false;
           if (value === 1 || value === true) outputs[output] = true;
         }
-        const snapshotId = String(message.id);
-        const request = source === replyTopic ? snapshots.get(snapshotId) : undefined;
         if (request) snapshots.delete(snapshotId);
-        const sessionSnapshot = request !== undefined && receivedAt - request.requestedAt < BATTERY_STALE_MS;
         events.reading({
           battery: hasBattery ? battery : undefined,
           source: source === replyTopic ? "snapshot" : "live",

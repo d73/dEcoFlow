@@ -52,6 +52,8 @@ test("certification reports only a broker routing category and sign-in reports b
     { certification: { url: "mqtt-e.ecoflow.com", port: 8883 }, expected: "differs" },
     { certification: { url: "wss://other.example.invalid:8084/mqtt" }, expected: "differs" },
     { certification: { url: "wss://mqtt-e.ecoflow.com:8084/mqtt" }, expected: "matches" },
+    { certification: { url: "wss://mqtt-e.ecoflow.com:443/mqtt" }, expected: "differs" },
+    { certification: { url: "mqtt-e.ecoflow.com:443" }, expected: "differs" },
     { certification: { port: 8883 }, expected: "differs" },
     { certification: { url: "mqtt-e.ecoflow.com" }, expected: "not-reported" },
   ];
