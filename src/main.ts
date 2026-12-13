@@ -1,7 +1,7 @@
 import { DeltaMax, OUTPUTS, type DeviceState, type Output } from "./device.ts";
 import { mqttDevice } from "./mqtt-device.ts";
 import { reasonText, stageText, type ConnectionDiagnostic, type ConnectionStage, type DiagnosticReason } from "./diagnostics.ts";
-import { signIn, type BrokerRoute } from "./session.ts";
+import { signIn } from "./session.ts";
 import "./style.css";
 import { localDevice } from "./local-device.ts";
 
@@ -94,7 +94,6 @@ let selectedSerial = "";
 let signInAttempt = 0;
 let device: DeltaMax | undefined;
 let lastStage: ConnectionStage | undefined;
-let brokerRoute: BrokerRoute | undefined;
 let firstReadingReason: DiagnosticReason | undefined;
 let connectionReason: DiagnosticReason | undefined;
 
@@ -125,10 +124,7 @@ function firstReadingStatus() {
   const reason = firstReadingReason ?? connectionReason;
   const status = reason ? reasonText[reason] : "Waiting for a battery reading…";
   const last = lastStage ? " Last completed stage: " + stageText[lastStage] + "." : "";
-  const route = brokerRoute === "differs"
-    ? " Certification reported a different broker host or port. The configured browser broker is still in use."
-    : "";
-  return status + last + route;
+  return status + last;
 }
 
 function selectDevice() {
@@ -168,7 +164,6 @@ form.addEventListener("submit", async event => {
   const serial = selectedSerial;
   const attempt = ++signInAttempt;
   lastStage = undefined;
-  brokerRoute = undefined;
   firstReadingReason = undefined;
   connectionReason = undefined;
   submit.disabled = true;
@@ -183,7 +178,6 @@ form.addEventListener("submit", async event => {
       if (stage === "sign-in") setText(submit, "Certifying broker…");
     });
     if (attempt !== signInAttempt) return;
-    brokerRoute = session.route;
     device = new DeltaMax(mqttDevice(serial, session), render, Date.now, showDiagnostic);
     device.start();
     setText(element("#masked-serial"), "··· " + serial.slice(-4));

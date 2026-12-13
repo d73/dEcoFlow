@@ -12,7 +12,7 @@ test("sign-in precedes certification and returns only in-memory broker credentia
   };
 
   assert.deepEqual(await signIn("demo@example.invalid", "example-🔋", fakeFetch), {
-    userId: "1234", username: "mock-broker-account", password: "mock-broker-password", route: "not-reported",
+    userId: "1234", username: "mock-broker-account", password: "mock-broker-password", brokerUrl: "wss://mqtt-e.ecoflow.com:8084/mqtt",
   });
   assert.deepEqual(calls.map(call => new URL(call.url).pathname), ["/auth/login", "/iot-auth/app/certification"]);
   assert.equal(calls[0].options?.method, "POST");
@@ -46,26 +46,30 @@ test("a failed certification does not expose the login token or service error", 
   assert.equal(calls, 2);
 });
 
-test("certification reports only a broker routing category and sign-in reports both stages", async () => {
+test("certification selects a secure browser broker on the certified EcoFlow host", async () => {
   const variations = [
-    { certification: { url: "mqtt-e.ecoflow.com", port: "8084" }, expected: "matches" },
-    { certification: { url: "mqtt-e.ecoflow.com", port: 8883 }, expected: "differs" },
-    { certification: { url: "wss://other.example.invalid:8084/mqtt" }, expected: "differs" },
-    { certification: { url: "wss://mqtt-e.ecoflow.com:8084/mqtt" }, expected: "matches" },
-    { certification: { url: "wss://mqtt-e.ecoflow.com:443/mqtt" }, expected: "differs" },
-    { certification: { url: "mqtt-e.ecoflow.com:443" }, expected: "differs" },
-    { certification: { port: 8883 }, expected: "differs" },
-    { certification: { url: "mqtt-e.ecoflow.com" }, expected: "not-reported" },
+    { certification: { url: "mqtt.ecoflow.com", port: 8883 }, expected: "wss://mqtt.ecoflow.com:8084/mqtt" },
+    { certification: { url: "mqtt-a.ecoflow.com", port: "8883" }, expected: "wss://mqtt-a.ecoflow.com:8084/mqtt" },
+    { certification: { url: "mqtts://mqtt-e.ecoflow.com:8883" }, expected: "wss://mqtt-e.ecoflow.com:8084/mqtt" },
+    { certification: { url: "wss://mqtt-e.ecoflow.com:443/mqtt" }, expected: "wss://mqtt-e.ecoflow.com/mqtt" },
+    { certification: { url: "wss://mqtt-e.ecoflow.com.attacker.invalid:8084/mqtt" }, expected: null },
+    { certification: { url: "ws://mqtt-e.ecoflow.com:8084/mqtt" }, expected: null },
   ];
   for (const { certification, expected } of variations) {
     const stages: string[] = [];
-    const session = await signIn("demo@example.invalid", "example", async url => {
+    const pending = signIn("demo@example.invalid", "example", async url => {
       const isLogin = new URL(String(url)).pathname === "/auth/login";
       return Response.json({ message: "Success", data: isLogin
         ? { token: "test-token", user: { userId: 42 } }
         : { certificateAccount: "demo", certificatePassword: "example", ...certification } });
     }, stage => stages.push(stage));
+    if (expected === null) {
+      await assert.rejects(pending, { message: "EcoFlow reported an unsupported broker." });
+      assert.deepEqual(stages, ["sign-in"]);
+      continue;
+    }
+    const session = await pending;
     assert.deepEqual(stages, ["sign-in", "certification"]);
-    assert.deepEqual(session, { userId: "42", username: "demo", password: "example", route: expected });
+    assert.deepEqual(session, { userId: "42", username: "demo", password: "example", brokerUrl: expected });
   }
 });

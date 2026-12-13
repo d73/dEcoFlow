@@ -2,39 +2,34 @@ import type { ConnectionStage } from "./diagnostics.ts";
 
 const API = "https://api.ecoflow.com";
 export const BROKER_URL = "wss://mqtt-e.ecoflow.com:8084/mqtt";
-export type BrokerRoute = "matches" | "differs" | "not-reported";
+const BROKER_HOSTS = new Set(["mqtt.ecoflow.com", "mqtt-a.ecoflow.com", "mqtt-e.ecoflow.com"]);
 
-function brokerRoute(certification: Record<string, unknown>): BrokerRoute {
-  const configured = new URL(BROKER_URL);
-  let namedHost = "";
-  let namedUrlPort = "";
-  if (typeof certification.url === "string" && certification.url) {
-    try {
-      const name = certification.url.trim();
-      const advertised = new URL(name.includes("://") ? name : "wss://" + name);
-      namedHost = advertised.hostname;
-      // A diagnostic-only scheme has no default port, so parsing preserves an explicit :443.
-      const authority = name.replace(/^[a-z][a-z0-9+.-]*:\/\//i, "");
-      namedUrlPort = new URL("ecoflow-diagnostic://" + authority).port;
-    } catch {
-      // An unparseable address does not establish an alternate route.
-    }
+function browserBroker(certification: Record<string, unknown>): string {
+  if (certification.url === undefined || certification.url === "") return BROKER_URL;
+  if (typeof certification.url !== "string") throw new Error("EcoFlow reported an unsupported broker.");
+  const address = certification.url.trim();
+  const explicit = address.includes("://");
+  const broker = URL.parse(explicit ? address : "mqtts://" + address);
+  if (!broker || !BROKER_HOSTS.has(broker.hostname) || broker.username || broker.password
+    || broker.search || broker.hash || !["", "/", "/mqtt"].includes(broker.pathname)
+    || !["mqtts:", "wss:"].includes(broker.protocol)
+    || (broker.protocol === "wss:" && !["", "8084"].includes(broker.port))) {
+    throw new Error("EcoFlow reported an unsupported broker.");
   }
-  const port = certification.port;
-  const namedPort = typeof port === "number" || typeof port === "string" ? Number(port) : NaN;
-  if ((namedHost && namedHost !== configured.hostname)
-    || (namedUrlPort && namedUrlPort !== configured.port)
-    || (Number.isInteger(namedPort) && namedPort >= 1 && namedPort <= 65535 && namedPort !== Number(configured.port))) {
-    return "differs";
+
+  // The certification commonly advertises native MQTT/TLS on 8883.
+  // The same EcoFlow broker serves browser WebSockets on 8084.
+  if (broker.protocol === "wss:") {
+    return "wss://" + broker.host + "/mqtt";
   }
-  return namedHost && (namedUrlPort || namedPort === Number(configured.port)) ? "matches" : "not-reported";
+  return "wss://" + broker.hostname + ":8084/mqtt";
 }
 
 export interface BrokerSession {
   userId: string;
   username: string;
   password: string;
-  route?: BrokerRoute;
+  brokerUrl?: string;
 }
 
 export function object(value: unknown): Record<string, unknown> {
@@ -102,6 +97,7 @@ export async function signIn(
   if (typeof username !== "string" || !username || typeof brokerPassword !== "string" || !brokerPassword) {
     throw new Error(certificationError);
   }
+  const brokerUrl = browserBroker(certification);
   completed("certification");
-  return { userId, username, password: brokerPassword, route: brokerRoute(certification) };
+  return { userId, username, password: brokerPassword, brokerUrl };
 }

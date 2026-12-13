@@ -25,7 +25,7 @@ function observationTime(
 export function mqttDevice(
   serial: string,
   session: BrokerSession,
-  createClient = (options: IClientOptions) => connect(BROKER_URL, options),
+  createClient = (options: IClientOptions) => connect(session.brokerUrl ?? BROKER_URL, options),
 ): DeviceTransport {
   if (!/^[A-Za-z0-9]{6,32}$/.test(serial)) throw new Error("Enter a valid EcoFlow serial number.");
   const topic = "/app/device/property/" + serial;

@@ -56,12 +56,15 @@ try {
     assert.equal(request.headers().authorization, "Bearer browser-test-token");
     return route.fulfill({ headers, json: { message: "Success", data: {
       certificateAccount: "browser-test-broker", certificatePassword: "browser-test-broker-password",
-      ...(diagnosis === "unidentified-snapshot" ? { url: "untrusted-broker.example.invalid", port: 8883 } : {}),
+      ...(diagnosis === "unidentified-snapshot" ? { url: "mqtt.ecoflow.com", port: 8883 } : {}),
       ...(diagnosis === "explicit-wss-port" ? { url: "wss://mqtt-e.ecoflow.com:443/mqtt" } : {}),
     } } });
   });
 
-  await page.routeWebSocket("wss://mqtt-e.ecoflow.com:8084/mqtt", ws => {
+  await page.routeWebSocket(/wss:\/\/mqtt(?:-e)?\.ecoflow\.com(?::8084)?\/mqtt$/, ws => {
+    const expected = diagnosis === "unidentified-snapshot" ? "wss://mqtt.ecoflow.com:8084/mqtt"
+      : diagnosis === "explicit-wss-port" ? "wss://mqtt-e.ecoflow.com/mqtt" : "wss://mqtt-e.ecoflow.com:8084/mqtt";
+    assert.equal(ws.url(), expected);
     socket = ws;
     const parser = mqttPacket.parser();
     ws.onMessage(message => parser.parse(Buffer.from(message)));
@@ -252,9 +255,6 @@ try {
       await usb.press("Space");
     } else {
       assert(await page.getByRole("img", { name: "Battery: 67%" }).isVisible());
-    }
-    if (scenario === "unidentified-snapshot" || scenario === "explicit-wss-port") {
-      assert(status.includes("different broker host or port"));
     }
     for (const sensitive of [serial, "OTHERDEV123", "browser-test-token", "browser-test-broker",
       "browser-fixture-only", "untrusted-broker.example.invalid", "8883", "mqtt-e.ecoflow.com", ":443"]) {
