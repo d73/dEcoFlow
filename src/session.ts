@@ -53,7 +53,13 @@ async function request(
       signal: AbortSignal.timeout(15_000),
     });
     if (!response.ok) throw new Error();
-    const body = object(await response.json());
+    const body = object(JSON.parse(await response.text(), (key, value, context?: { source?: string }) => {
+      // MQTT topics need the exact account ID, which EcoFlow can send as a 64-bit JSON number.
+      if (key !== "userId" || typeof value !== "number") return value;
+      if (context?.source && /^\d+$/.test(context.source)) return context.source;
+      if (Number.isSafeInteger(value)) return String(value);
+      throw new Error();
+    }));
     if (typeof body.message !== "string" || body.message.toLowerCase() !== "success") {
       throw new Error();
     }

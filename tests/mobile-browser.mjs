@@ -24,7 +24,7 @@ try {
   const authCalls = [];
   const writes = [];
   const serial = "TESTDEV4821";
-  const account = "42";
+  const account = "1510921461278973954";
   const prefix = "/app/" + account + "/" + serial + "/thing/property";
   const telemetry = "/app/device/property/" + serial;
   let socket;
@@ -50,7 +50,8 @@ try {
     if (path === "/auth/login") {
       assert.equal(request.postDataJSON().email, "test@example.invalid");
       assert.equal(request.postDataJSON().password, Buffer.from("browser-fixture-only").toString("base64"));
-      return route.fulfill({ headers, json: { message: "Success", data: { token: "browser-test-token", user: { userId: account } } } });
+      return route.fulfill({ headers: { ...headers, "content-type": "application/json" },
+        body: '{"message":"Success","data":{"token":"browser-test-token","user":{"userId":' + account + '}}}' });
     }
     assert.equal(path, "/iot-auth/app/certification");
     assert.equal(request.headers().authorization, "Bearer browser-test-token");
