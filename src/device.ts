@@ -4,6 +4,7 @@ export const BATTERY_STALE_MS = 45_000;
 export const COMMAND_TIMEOUT_MS = 12_000;
 export const COMMAND_POLL_MS = 2_000;
 const BATTERY_POLL_MS = 15_000;
+const CONFIRMATION_DURATION_MS = 30_000;
 
 export const OUTPUTS = ["ac", "dc", "usb"] as const;
 export type Output = typeof OUTPUTS[number];
@@ -54,6 +55,7 @@ export class DeltaMax {
   private connectedAt = 0;
   private sentAt = 0;
   private deadline = 0;
+  private confirmedAt = 0;
   private nextRead = 0;
   private timer: ReturnType<typeof setInterval> | undefined;
   private active = false;
@@ -139,6 +141,7 @@ export class DeltaMax {
           if (this.command.status === "pending" && this.command.output === output && this.command.enabled === enabled
             && reading.readback && (reading.observedAt === undefined || observedAt > this.sentAt)) {
             this.command = { ...this.command, status: "confirmed" };
+            this.confirmedAt = now;
           }
         }
         this.emit();
@@ -216,7 +219,8 @@ export class DeltaMax {
   private emit() {
     const state = this.state();
     if (this.command.status === "confirmed"
-      && (state.stale || state.outputs[this.command.output] !== this.command.enabled)) {
+      && (this.now() - this.confirmedAt >= CONFIRMATION_DURATION_MS
+        || state.stale || state.outputs[this.command.output] !== this.command.enabled)) {
       this.command = { status: "idle" };
       state.command = this.command;
     }

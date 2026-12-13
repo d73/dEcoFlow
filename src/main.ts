@@ -103,6 +103,18 @@ let firstReadingReason: DiagnosticReason | undefined;
 let connectionReason: DiagnosticReason | undefined;
 let pending: { account: AccountSession; broker: BrokerSession } | undefined;
 const storageKey = "dEcoFlow.rememberedSession";
+const deviceStoragePrefix = "dEcoFlow.lastDevice.";
+
+function lastDevice(account: AccountSession, serial?: string): string {
+  const key = deviceStoragePrefix + account.userId;
+  try {
+    if (serial) localStorage.setItem(key, serial);
+    const saved = localStorage.getItem(key) ?? "";
+    return /^[A-Za-z0-9]{6,32}$/.test(saved) ? saved : "";
+  } catch {
+    return "";
+  }
+}
 
 function savedSession(): { account: AccountSession; serial: string } | undefined {
   try {
@@ -207,7 +219,7 @@ async function connectAccount(saved?: ReturnType<typeof savedSession>) {
     const broker = await certify(account);
     if (attempt !== signInAttempt) return;
     showDiagnostic({ stage: "certification" });
-    const serial = saved?.serial ?? selectedSerial;
+    const serial = saved?.serial || selectedSerial || lastDevice(account);
     if (serial) {
       openDashboard(serial, account, broker);
       return;
@@ -242,7 +254,14 @@ async function connectAccount(saved?: ReturnType<typeof savedSession>) {
 }
 
 function openDashboard(serial: string, account: AccountSession, broker: BrokerSession) {
-  device = new DeltaMax(mqttDevice(serial, broker), render, Date.now, showDiagnostic);
+  let recorded = false;
+  device = new DeltaMax(mqttDevice(serial, broker), state => {
+    if (!recorded && !state.stale && state.battery !== null) {
+      lastDevice(account, serial);
+      recorded = true;
+    }
+    render(state);
+  }, Date.now, showDiagnostic);
   device.start();
   setText(element("#masked-serial"), "··· " + serial.slice(-4));
   render(device.state());

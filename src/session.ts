@@ -43,14 +43,15 @@ async function request(
   path: string,
   options: RequestInit,
   error: string,
+  origin = API,
 ): Promise<unknown> {
   try {
-    const response = await fetcher(API + path, {
+    const response = await fetcher(origin + path, {
       ...options,
       credentials: "omit",
       cache: "no-store",
       redirect: "error",
-      signal: AbortSignal.timeout(15_000),
+      signal: options.signal ?? AbortSignal.timeout(15_000),
     });
     if (!response.ok) throw new Error();
     const body = object(JSON.parse(await response.text(), (key, value, context?: { source?: string }) => {
@@ -60,7 +61,9 @@ async function request(
       if (Number.isSafeInteger(value)) return String(value);
       throw new Error();
     }));
-    if (typeof body.message !== "string" || body.message.toLowerCase() !== "success") {
+    const success = typeof body.message === "string" && body.message.toLowerCase() === "success";
+    const deviceListSuccess = path === "/iot-service/user/device" && String(body.code) === "0";
+    if (!success && !deviceListSuccess) {
       throw new Error();
     }
     return body.data;
@@ -126,17 +129,38 @@ export async function signIn(
 }
 
 export async function findDeltaMaxes(account: AccountSession): Promise<string[]> {
-  const data = await request(fetch, "/iot-service/user/device", {
-    method: "GET", headers: { lang: "en_US", Authorization: "Bearer " + account.token },
-  }, "EcoFlow device discovery failed.");
-  const list = Array.isArray(data) ? data : object(data).deviceList ?? object(data).list;
-  if (!Array.isArray(list)) throw new Error("EcoFlow device discovery failed.");
-  return [...new Set(list.flatMap(entry => {
-    const { sn, deviceSn, serialNumber, productName, modelName } = object(entry);
-    const serial = sn ?? deviceSn ?? serialNumber;
-    const model = productName ?? modelName;
-    if (typeof serial !== "string" || !/^[A-Za-z0-9]{6,32}$/.test(serial)) return [];
-    const deltaMax = typeof model === "string" && /^delta max(?: (?:1600|2000))?$/i.test(model.trim());
-    return deltaMax || /^(?:DAAB|DACB)/i.test(serial) ? [serial] : [];
-  }))];
+  async function devicesAt(origin: string) {
+    const data = await request(fetch, "/iot-service/user/device", {
+      method: "GET", headers: { lang: "en_US", Authorization: "Bearer " + account.token },
+      signal: AbortSignal.timeout(5000),
+    }, "EcoFlow device discovery failed.", origin).catch(() => undefined);
+    const matches = new Set<string>();
+    const entries = [data];
+    while (entries.length) {
+      const entry = entries.pop();
+      if (Array.isArray(entry)) {
+        for (const item of entry) entries.push(item);
+        continue;
+      }
+      const record = object(entry);
+      const serial = record.sn ?? record.deviceSn ?? record.serialNumber;
+      const model = record.productName ?? record.modelName;
+      if (typeof serial === "string" && /^[A-Za-z0-9]{6,32}$/.test(serial)) {
+        const deltaMax = typeof model === "string" && /^delta max(?: (?:1600|2000))?$/i.test(model.trim());
+        if (deltaMax || /^(?:DAAB|DACB)/i.test(serial)) matches.add(serial);
+      }
+      for (const child of Object.values(record)) {
+        if (child && typeof child === "object") entries.push(child);
+      }
+    }
+    return [...matches];
+  }
+
+  const primary = await devicesAt(API);
+  if (primary.length) return primary;
+  const regional = await Promise.all([
+    devicesAt("https://api-a.ecoflow.com"),
+    devicesAt("https://api-e.ecoflow.com"),
+  ]);
+  return [...new Set(regional.flat())];
 }
