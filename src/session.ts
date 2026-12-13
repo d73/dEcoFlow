@@ -43,7 +43,7 @@ async function request(
   path: string,
   options: RequestInit,
   error: string,
-): Promise<Record<string, unknown>> {
+): Promise<unknown> {
   try {
     const response = await fetcher(API + path, {
       ...options,
@@ -63,21 +63,21 @@ async function request(
     if (typeof body.message !== "string" || body.message.toLowerCase() !== "success") {
       throw new Error();
     }
-    return object(body.data);
+    return body.data;
   } catch {
     throw new Error(error);
   }
 }
 
-export async function signIn(
+export interface AccountSession { token: string; userId: string; }
+
+export async function authenticate(
   email: string,
   password: string,
   fetcher: typeof fetch = fetch,
-  completed: (stage: ConnectionStage) => void = () => {},
-): Promise<BrokerSession> {
+): Promise<AccountSession> {
   const loginError = "EcoFlow sign-in failed.";
-  const certificationError = "EcoFlow broker certification failed.";
-  const login = await request(fetcher, "/auth/login", {
+  const login = object(await request(fetcher, "/auth/login", {
     method: "POST",
     headers: { lang: "en_US", "Content-Type": "application/json" },
     body: JSON.stringify({
@@ -86,24 +86,57 @@ export async function signIn(
       scene: "IOT_APP",
       userType: "ECOFLOW",
     }),
-  }, loginError);
+  }, loginError));
   const token = login.token;
   const userId = String(object(login.user).userId ?? "");
   if (typeof token !== "string" || !token || !/^[A-Za-z0-9_-]+$/.test(userId)) {
     throw new Error(loginError);
   }
 
-  completed("sign-in");
-  const certification = await request(fetcher, "/iot-auth/app/certification", {
+  return { token, userId };
+}
+
+export async function certify(
+  { token, userId }: AccountSession, fetcher: typeof fetch = fetch,
+): Promise<BrokerSession> {
+  const certificationError = "EcoFlow broker certification failed.";
+  const certification = object(await request(fetcher, "/iot-auth/app/certification", {
     method: "GET",
     headers: { lang: "en_US", Authorization: "Bearer " + token },
-  }, certificationError);
+  }, certificationError));
   const username = certification.certificateAccount;
   const brokerPassword = certification.certificatePassword;
   if (typeof username !== "string" || !username || typeof brokerPassword !== "string" || !brokerPassword) {
     throw new Error(certificationError);
   }
   const brokerUrl = browserBroker(certification);
-  completed("certification");
   return { userId, username, password: brokerPassword, brokerUrl };
+}
+
+export async function signIn(
+  email: string, password: string,
+  fetcher: typeof fetch = fetch,
+  completed: (stage: ConnectionStage) => void = () => {},
+): Promise<BrokerSession> {
+  const account = await authenticate(email, password, fetcher);
+  completed("sign-in");
+  const broker = await certify(account, fetcher);
+  completed("certification");
+  return broker;
+}
+
+export async function findDeltaMaxes(account: AccountSession): Promise<string[]> {
+  const data = await request(fetch, "/iot-service/user/device", {
+    method: "GET", headers: { lang: "en_US", Authorization: "Bearer " + account.token },
+  }, "EcoFlow device discovery failed.");
+  const list = Array.isArray(data) ? data : object(data).deviceList ?? object(data).list;
+  if (!Array.isArray(list)) throw new Error("EcoFlow device discovery failed.");
+  return [...new Set(list.flatMap(entry => {
+    const { sn, deviceSn, serialNumber, productName, modelName } = object(entry);
+    const serial = sn ?? deviceSn ?? serialNumber;
+    const model = productName ?? modelName;
+    if (typeof serial !== "string" || !/^[A-Za-z0-9]{6,32}$/.test(serial)) return [];
+    const deltaMax = typeof model === "string" && /^delta max(?: (?:1600|2000))?$/i.test(model.trim());
+    return deltaMax || /^(?:DAAB|DACB)/i.test(serial) ? [serial] : [];
+  }))];
 }

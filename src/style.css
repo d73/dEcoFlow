@@ -29,10 +29,12 @@ form input {
   font-size: 16px;
 }
 form input::placeholder { color: #5f7084; }
+.remember { display: flex; align-items: center; gap: 9px; }
+.remember input { width: 18px; height: 18px; min-height: 0; margin: 0; accent-color: #1c49d2; }
 #device-picker { border: 1px solid #cad2dc; border-radius: 13px; background: #fff; }
 summary { cursor: pointer; padding: 15px 14px; list-style-position: inside; }
 #device-picker[open] { padding-bottom: 12px; }
-#device-picker label, #device-picker input, #device-picker button, #device-picker .error {
+#device-picker label, #device-picker input, #device-picker select, #device-picker button, #device-picker .error {
   display: block;
   width: calc(100% - 28px);
   margin: 0 14px 8px;
@@ -137,8 +139,9 @@ header span { display: block; font-size: 12px; color: #53657a; }
 .switch[aria-disabled="true"] { cursor: default; }
 .switch[data-position="unknown"] .switch-graphic { opacity: .45; }
 .switch[data-failed="true"] { border-color: #ec9d9a; background: #fdf4f4; }
-.switch-state { min-height: 18px; font-size: 13px; }
-.notice { border-radius: 14px; font-size: 13px; padding: 13px 14px; margin: 14px 0 0; }
+.switch-state { min-height: 2.8em; font-size: 13px; }
+.notice-space { height: 6.5rem; display: grid; align-items: end; padding-bottom: 10px; overflow: auto; }
+.notice { border-radius: 14px; font-size: 13px; padding: 13px 14px; margin: 0; }
 .notice[data-kind="pending"] { color: #194c9b; background: #e9f0fd; }
 .notice[data-kind="failed"] { color: #912623; background: #fbe5e5; }
 @media (max-width: 350px) {

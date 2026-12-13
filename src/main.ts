@@ -1,7 +1,7 @@
 import { DeltaMax, OUTPUTS, type DeviceState, type Output } from "./device.ts";
 import { mqttDevice } from "./mqtt-device.ts";
 import { reasonText, stageText, type ConnectionDiagnostic, type ConnectionStage, type DiagnosticReason } from "./diagnostics.ts";
-import { signIn } from "./session.ts";
+import { authenticate, certify, findDeltaMaxes, object, type AccountSession, type BrokerSession } from "./session.ts";
 import "./style.css";
 import { localDevice } from "./local-device.ts";
 
@@ -24,16 +24,19 @@ app.innerHTML = `
       <input id="email" type="email" aria-label="EcoFlow email" placeholder="EcoFlow email" autocomplete="off" required>
       <input id="password" type="password" aria-label="EcoFlow password" placeholder="Password" autocomplete="off" required>
       <details id="device-picker">
-        <summary id="device-summary">Device: Select DELTA Max</summary>
+        <summary id="device-summary">Device: Detect automatically</summary>
+        <label for="detected-devices" id="detected-label" hidden>Detected DELTA Max units</label>
+        <select id="detected-devices" hidden></select>
         <label for="serial">DELTA Max serial number</label>
         <input id="serial" autocomplete="off" autocapitalize="characters" spellcheck="false" maxlength="32">
         <button class="select-device" type="button">Select device</button>
         <p class="error" id="device-error" role="alert" hidden></p>
       </details>
+      <label class="remember"><input id="remember" type="checkbox"> Keep me signed in on this browser</label>
       <button class="primary" type="submit">Sign in</button>
       <p class="error" id="signin-error" role="alert" hidden></p>
     </form>
-    <p class="privacy">The dashboard keeps your sign-in in memory. Closing the tab signs you out.</p>
+    <p class="privacy">Remembered sign-in lasts until EcoFlow expires the session or you sign out.</p>
   </section>
   <section class="dashboard" aria-labelledby="dashboard-title" hidden>
     <header>
@@ -51,6 +54,7 @@ app.innerHTML = `
         <p class="connection" id="connection">Waiting for a battery reading…</p>
       </div>
       <div class="controls">
+        <div class="notice-space"><p class="notice" role="status" aria-atomic="true" hidden></p></div>
         <div class="switches" role="group" aria-label="Power outputs">
           ${OUTPUTS.map(output => `
             <button class="switch" data-output="${output}" type="button" role="switch" aria-checked="false"
@@ -61,7 +65,6 @@ app.innerHTML = `
             </button>
           `).join("")}
         </div>
-        <p class="notice" role="status" aria-atomic="true" hidden></p>
       </div>
     </div>
   </section>`;
@@ -73,6 +76,8 @@ function element<T extends HTMLElement = HTMLElement>(selector: string): T {
 const form = element<HTMLFormElement>("form");
 const email = element<HTMLInputElement>("#email");
 const password = element<HTMLInputElement>("#password");
+const remember = element<HTMLInputElement>("#remember");
+const detected = element<HTMLSelectElement>("#detected-devices");
 const picker = element<HTMLDetailsElement>("#device-picker");
 const serialField = element<HTMLInputElement>("#serial");
 const summary = element("#device-summary");
@@ -96,6 +101,30 @@ let device: DeltaMax | undefined;
 let lastStage: ConnectionStage | undefined;
 let firstReadingReason: DiagnosticReason | undefined;
 let connectionReason: DiagnosticReason | undefined;
+let pending: { account: AccountSession; broker: BrokerSession } | undefined;
+const storageKey = "dEcoFlow.rememberedSession";
+
+function savedSession(): { account: AccountSession; serial: string } | undefined {
+  try {
+    const saved = object(JSON.parse(localStorage.getItem(storageKey) ?? "null"));
+    const { token, userId } = object(saved.account);
+    if (typeof token === "string" && token && typeof userId === "string" && /^[\w-]+$/.test(userId)
+      && typeof saved.serial === "string" && /^[A-Za-z0-9]{6,32}$/.test(saved.serial)) {
+      return { account: { token, userId }, serial: saved.serial };
+    }
+  } catch {
+    // Browser restrictions can make local storage unavailable.
+  }
+}
+
+function storeSession(account?: AccountSession, serial?: string) {
+  try {
+    if (account && serial) localStorage.setItem(storageKey, JSON.stringify({ account, serial }));
+    else localStorage.removeItem(storageKey);
+  } catch {
+    if (account) errorMessage(signinError, "This browser could not remember your session.");
+  }
+}
 
 function setText(node: HTMLElement, text: string) {
   if (node.textContent !== text) node.textContent = text;
@@ -128,7 +157,7 @@ function firstReadingStatus() {
 }
 
 function selectDevice() {
-  const serial = serialField.value.trim();
+  const serial = serialField.value.trim() || detected.value;
   if (!/^[A-Za-z0-9]{6,32}$/.test(serial)) {
     errorMessage(deviceError, "Enter the DELTA Max serial number.");
     serialField.focus();
@@ -143,25 +172,25 @@ function selectDevice() {
 }
 
 element(".select-device").addEventListener("click", () => {
-  if (selectDevice()) summary.focus();
+  if (!selectDevice()) return;
+  if (pending) openDashboard(selectedSerial, pending.account, pending.broker);
+  else summary.focus();
 });
 serialField.addEventListener("keydown", event => {
   if (event.key === "Enter") {
     event.preventDefault();
-    if (selectDevice()) summary.focus();
+    element<HTMLButtonElement>(".select-device").click();
   }
 });
 
-form.addEventListener("submit", async event => {
+form.addEventListener("submit", event => {
   event.preventDefault();
   if (submit.disabled) return;
-  if ((!selectedSerial || serialField.value) && !selectDevice()) {
-    picker.open = true;
-    serialField.focus();
-    return;
-  }
+  if (serialField.value && !selectDevice()) return;
+  void connectAccount();
+});
 
-  const serial = selectedSerial;
+async function connectAccount(saved?: ReturnType<typeof savedSession>) {
   const attempt = ++signInAttempt;
   lastStage = undefined;
   firstReadingReason = undefined;
@@ -172,48 +201,83 @@ form.addEventListener("submit", async event => {
   const secret = password.value;
   password.value = "";
   try {
-    const session = await signIn(email.value.trim(), secret, fetch, stage => {
-      if (attempt !== signInAttempt) return;
-      showDiagnostic({ stage });
-      if (stage === "sign-in") setText(submit, "Certifying broker…");
-    });
+    const account = saved?.account ?? await authenticate(email.value.trim(), secret);
     if (attempt !== signInAttempt) return;
-    device = new DeltaMax(mqttDevice(serial, session), render, Date.now, showDiagnostic);
-    device.start();
-    setText(element("#masked-serial"), "··· " + serial.slice(-4));
-    render(device.state());
-    form.reset();
-    signin.hidden = true;
-    dashboard.hidden = false;
-    element("#dashboard-title").focus();
+    showDiagnostic({ stage: "sign-in" });
+    const broker = await certify(account);
+    if (attempt !== signInAttempt) return;
+    showDiagnostic({ stage: "certification" });
+    const serial = saved?.serial ?? selectedSerial;
+    if (serial) {
+      openDashboard(serial, account, broker);
+      return;
+    }
+    setText(submit, "Finding your DELTA Max…");
+    const matches = await findDeltaMaxes(account).catch(() => []);
+    if (attempt !== signInAttempt) return;
+    if (matches.length === 1) {
+      openDashboard(matches[0], account, broker);
+      return;
+    }
+    pending = { account, broker };
+    detected.replaceChildren(new Option("Choose a device", ""), ...matches.map(sn => new Option("DELTA Max ··· " + sn.slice(-4), sn)));
+    detected.hidden = matches.length === 0;
+    element("#detected-label").hidden = detected.hidden;
+    picker.open = true;
+    errorMessage(deviceError, matches.length ? "" : "Could not detect a DELTA Max. Enter its serial number to continue.");
+    (detected.hidden ? serialField : detected).focus();
   } catch (error) {
     if (attempt !== signInAttempt) return;
     device?.close();
     device = undefined;
-    const message = error instanceof Error && error.message.startsWith("EcoFlow ")
+    if (saved) storeSession();
+    const message = saved ? "Your remembered session could not be restored. Sign in again."
+      : error instanceof Error && error.message.startsWith("EcoFlow ")
       ? error.message : "Could not start the EcoFlow session.";
     errorMessage(signinError, message + (lastStage ? " Last completed stage: " + stageText[lastStage] + "." : ""));
     password.focus();
   } finally {
     if (attempt === signInAttempt) resetSubmit();
   }
-});
+}
+
+function openDashboard(serial: string, account: AccountSession, broker: BrokerSession) {
+  device = new DeltaMax(mqttDevice(serial, broker), render, Date.now, showDiagnostic);
+  device.start();
+  setText(element("#masked-serial"), "··· " + serial.slice(-4));
+  render(device.state());
+  if (remember.checked) storeSession(account, serial);
+  pending = undefined;
+  form.reset();
+  signin.hidden = true;
+  dashboard.hidden = false;
+  element("#dashboard-title").focus();
+}
 
 function resetSubmit() {
-  submit.disabled = false;
+  submit.disabled = !!pending;
   setText(submit, "Sign in");
 }
 
 function signOut() {
+  storeSession();
+  resetSession();
+}
+
+function resetSession() {
   signInAttempt++;
+  pending = undefined;
   resetSubmit();
   device?.close();
   device = undefined;
   selectedSerial = "";
   form.reset();
-  setText(summary, "Device: Select DELTA Max");
+  setText(summary, "Device: Detect automatically");
   setText(element("#masked-serial"), "");
   picker.open = false;
+  detected.replaceChildren();
+  detected.hidden = true;
+  element("#detected-label").hidden = true;
   errorMessage(signinError, "");
   errorMessage(deviceError, "");
   if (!dashboard.hidden) {
@@ -236,7 +300,18 @@ if (localMode) {
   window.addEventListener("pageshow", event => { if (event.persisted) connectLocal(); });
 }
 element(".signout").addEventListener("click", signOut);
-window.addEventListener("pagehide", () => localMode ? device?.close() : signOut());
+window.addEventListener("pagehide", () => localMode ? device?.close() : resetSession());
+function restoreSession() {
+  if (localMode) return;
+  const saved = savedSession();
+  if (!saved) return;
+  remember.checked = true;
+  void connectAccount(saved);
+}
+window.addEventListener("pageshow", event => { if (event.persisted) restoreSession(); });
+window.addEventListener("storage", event => {
+  if (!localMode && event.key === storageKey && event.newValue === null) resetSession();
+});
 
 for (const output of OUTPUTS) {
   switches[output].addEventListener("click", () => {
@@ -244,6 +319,8 @@ for (const output of OUTPUTS) {
     if (position === true || position === false) device?.setOutput(output, !position);
   });
 }
+
+restoreSession();
 
 function age(timestamp: number) {
   const seconds = Math.max(0, Math.floor((Date.now() - timestamp) / 1_000));

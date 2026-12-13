@@ -53,6 +53,13 @@ try {
       return route.fulfill({ headers: { ...headers, "content-type": "application/json" },
         body: '{"message":"Success","data":{"token":"browser-test-token","user":{"userId":' + account + '}}}' });
     }
+    if (path === "/iot-service/user/device") {
+      assert.equal(request.headers().authorization, "Bearer browser-test-token");
+      return route.fulfill({ headers, json: { message: "Success", data: [
+        { sn: "OTHERDEV123", productName: "DELTA 2 Max" },
+        { sn: serial, productName: "DELTA Max" },
+      ] } });
+    }
     assert.equal(path, "/iot-auth/app/certification");
     assert.equal(request.headers().authorization, "Bearer browser-test-token");
     return route.fulfill({ headers, json: { message: "Success", data: {
@@ -145,12 +152,9 @@ try {
   await screenshot("job190-sign-in");
   await page.getByLabel("EcoFlow email").fill("test@example.invalid");
   await page.getByLabel("EcoFlow password").fill("browser-fixture-only");
-  await page.locator("#device-summary").click();
-  await page.getByLabel("DELTA Max serial number").fill(serial);
-  await page.getByRole("button", { name: "Select device" }).click();
   await page.getByRole("button", { name: "Sign in" }).click();
   await waitFor("Live · updated");
-  assert.deepEqual(authCalls, ["/auth/login", "/iot-auth/app/certification"]);
+  assert.deepEqual(authCalls, ["/auth/login", "/iot-auth/app/certification", "/iot-service/user/device"]);
   assert.deepEqual(await outputStates(), [["ac", "true", "false"], ["dc", "false", "false"], ["usb", "true", "false"]]);
   assert.deepEqual(await page.locator(".switch-graphic").evaluateAll(graphics =>
     graphics.map(graphic => getComputedStyle(graphic).filter)), ["none", "grayscale(1)", "none"]);
@@ -180,8 +184,11 @@ try {
     "ems.lcdShowSoc": 78, "inv.cfgAcEnabled": 1, "mppt.carState": 0, "pd.dcOutState": 1,
   } });
   await waitFor("Live · updated");
+  const switchY = (await dcSwitch.boundingBox()).y;
   await dcSwitch.press("Space");
   await waitFor("Waiting for the DELTA Max");
+  assert.equal((await dcSwitch.boundingBox()).y, switchY);
+  assert((await page.locator(".notice").boundingBox()).y < switchY);
   assert.deepEqual(writes, [{ id: 81, enabled: 1 }]);
   assert.equal(await usb.getAttribute("aria-disabled"), "true");
   await dcSwitch.blur();
@@ -193,6 +200,7 @@ try {
   dc = 1;
   publish(telemetry, { params: { "mppt.carState": dc } });
   await waitFor("confirmed by the device");
+  assert.equal((await dcSwitch.boundingBox()).y, switchY);
   assert.equal(await dcSwitch.getAttribute("aria-checked"), "true");
   assert.equal(await dcSwitch.locator(".switch-graphic").evaluate(graphic =>
     getComputedStyle(graphic).filter), "none");
@@ -206,6 +214,7 @@ try {
   await waitFor("Waiting for the DELTA Max");
   await page.clock.fastForward(12_100);
   await waitFor("wasn’t confirmed");
+  assert.equal((await dcSwitch.boundingBox()).y, switchY);
   assert.equal(await dcSwitch.getAttribute("aria-checked"), "false");
   assert.deepEqual(writes, [{ id: 81, enabled: 1 }, { id: 81, enabled: 1 }]);
   await dcSwitch.blur();
@@ -213,7 +222,7 @@ try {
 
   await page.getByRole("button", { name: "Sign out" }).click();
   await page.getByRole("button", { name: "Sign in" }).waitFor();
-  assert.equal(await page.locator("#device-summary").textContent(), "Device: Select DELTA Max");
+  assert.equal(await page.locator("#device-summary").textContent(), "Device: Detect automatically");
   assert.deepEqual(await page.evaluate(() => [localStorage.length, sessionStorage.length, document.cookie]), [0, 0, ""]);
   assert.deepEqual(pageErrors, []);
   console.log("Mobile browser passed sign-in, live, stale, pending, confirmed and failed states.");
@@ -236,6 +245,22 @@ try {
     ["matching-snapshot", "Live · updated", null, 1],
   ];
   answerReads = true;
+  await page.getByLabel("EcoFlow email").fill("test@example.invalid");
+  await page.getByLabel("EcoFlow password").fill("browser-fixture-only");
+  await page.getByRole("checkbox", { name: "Keep me signed in on this browser" }).check();
+  await page.getByRole("button", { name: "Sign in" }).click();
+  await waitFor("Live · updated");
+  const saved = await page.evaluate(() => localStorage.getItem("dEcoFlow.rememberedSession"));
+  assert(saved);
+  assert(!saved.includes("browser-fixture-only") && !saved.includes("browser-test-broker-password"));
+  const beforeReload = authCalls.length;
+  await page.reload();
+  await waitFor("Live · updated");
+  assert.deepEqual(authCalls.slice(beforeReload), ["/iot-auth/app/certification"]);
+  await page.getByRole("button", { name: "Sign out" }).click();
+  await page.reload();
+  await page.getByRole("button", { name: "Sign in" }).waitFor();
+  assert.equal(await page.evaluate(() => localStorage.length), 0);
   for (const [scenario, text, stage, requestCount] of cases) {
     diagnosis = scenario;
     const firstRequest = requests;
