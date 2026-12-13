@@ -120,34 +120,22 @@ header span { display: block; font-size: 12px; color: #53657a; }
   color: #131d29;
   border-radius: 18px;
 }
-.switch-label { display: flex; align-items: center; gap: 5px; font-weight: 700; }
-.switch-label svg { width: 15px; height: 15px; }
-.track {
-  display: block;
-  position: relative;
-  width: 62px;
-  max-width: 90%;
-  height: 118px;
-  border: 2px solid #bec7d1;
-  border-radius: 40px;
-  background: #d7dce2;
-}
-.knob {
-  position: absolute;
-  inset: 5px auto auto 50%;
-  width: calc(100% - 10px);
+.switch-label { font-weight: 700; }
+.switch-graphic {
+  width: min(76px, 88%);
   aspect-ratio: 1;
-  transform: translateX(-50%);
-  border-radius: 50%;
-  background: #fff;
-  box-shadow: 0 2px 4px #0004;
+  border-radius: 25%;
+  /* Each tile occupies 260 × 260 pixels in the 1022 × 314 source image. */
+  background: url("./assets/output-switches.png") no-repeat var(--tile-x) 48.15% / 393.08% auto;
+  filter: grayscale(1);
+  box-shadow: 0 3px 7px #0002;
 }
-.switch[data-position="on"] .track { background: var(--green); border-color: var(--green); }
-.switch[data-position="on"] .knob { top: auto; bottom: 5px; }
-.switch[data-position="pending"] .track { background: #9ab4e8; border-color: #7298e0; }
-.switch[data-position="pending"] .knob { top: 50%; transform: translate(-50%, -50%); }
-.switch[data-position="unknown"] .track { border-color: #d7dce1; background: #e5e9ed; }
-.switch[aria-disabled="true"]:not([data-position="pending"]) { opacity: .6; cursor: default; }
+.switch[data-output="ac"] { --tile-x: 3.67%; }
+.switch[data-output="dc"] { --tile-x: 48.16%; }
+.switch[data-output="usb"] { --tile-x: 92.52%; }
+.switch[data-on="true"] .switch-graphic { filter: none; }
+.switch[aria-disabled="true"] { cursor: default; }
+.switch[data-position="unknown"] .switch-graphic { opacity: .45; }
 .switch[data-failed="true"] { border-color: #ec9d9a; background: #fdf4f4; }
 .switch-state { min-height: 18px; font-size: 13px; }
 .notice { border-radius: 14px; font-size: 13px; padding: 13px 14px; margin: 14px 0 0; }

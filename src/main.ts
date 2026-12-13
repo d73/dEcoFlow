@@ -3,16 +3,14 @@ import { mqttDevice } from "./mqtt-device.ts";
 import { reasonText, stageText, type ConnectionDiagnostic, type ConnectionStage, type DiagnosticReason } from "./diagnostics.ts";
 import { signIn, type BrokerRoute } from "./session.ts";
 import "./style.css";
+import { localDevice } from "./local-device.ts";
 
 const icons = {
   battery: '<svg viewBox="0 0 32 40" width="36" height="48" aria-hidden="true"><path d="M11 4h10v3h5a2 2 0 0 1 2 2v27a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V9a2 2 0 0 1 2-2h5z" fill="#1e790e" stroke="#111" stroke-width="2.5"/><path d="M7 11h18v24H7z" fill="#31cc1b"/><path d="M9 12v22" stroke="#a1f17a" stroke-width="2"/></svg>',
   signout: '<path d="M10 3h5v12h-5M11 9H3m0 0 3-3M3 9l3 3"/>',
-  ac: '<path d="M6 2v4m6-4v4M5 6h8v2a4 4 0 0 1-8 0zm4 6v4"/>',
-  dc: '<path d="m4 8 2-4h6l2 4m-11 0h12v5H3zm2 5v2m8-2v2"/>',
-  usb: '<path d="M9 15V3m-2 2 2-2 2 2m-2 7-4-4m4 3 4-3"/><circle cx="9" cy="15" r="1"/><circle cx="5" cy="8" r="1"/><path d="M12 6h2v2h-2z"/>',
 };
 
-const names = { ac: "AC", dc: "DC", usb: "USB" };
+const names = { ac: "AC", dc: "12 V", usb: "PDDC" };
 const labels = { ac: "AC outlets", dc: "12 V DC outputs", usb: "USB-A and USB-C ports" };
 const icon = (path: string) =>
   '<svg viewBox="0 0 18 18" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">' + path + '</svg>';
@@ -57,8 +55,8 @@ app.innerHTML = `
           ${OUTPUTS.map(output => `
             <button class="switch" data-output="${output}" type="button" role="switch" aria-checked="false"
               aria-disabled="true" aria-label="${labels[output]}" aria-describedby="${output}-state">
-              <span class="switch-label" title="${labels[output]}">${icon(icons[output])}${names[output]}</span>
-              <span class="track" aria-hidden="true"><span class="knob"></span></span>
+              <span class="switch-graphic" aria-hidden="true"></span>
+              <span class="switch-label" title="${labels[output]}">${names[output]}</span>
               <span class="switch-state" id="${output}-state">Unknown</span>
             </button>
           `).join("")}
@@ -123,6 +121,7 @@ function showDiagnostic(update: ConnectionDiagnostic) {
 }
 
 function firstReadingStatus() {
+  if (localMode) return device?.state().connected ? "Reading your DELTA Max…" : "Could not read the DELTA Max. Retrying…";
   const reason = firstReadingReason ?? connectionReason;
   const status = reason ? reasonText[reason] : "Waiting for a battery reading…";
   const last = lastStage ? " Last completed stage: " + stageText[lastStage] + "." : "";
@@ -230,8 +229,20 @@ function signOut() {
   }
 }
 
+const localMode = location.origin === "http://127.0.0.1:4173" && location.search === "?local=1";
+if (localMode) {
+  signin.hidden = true;
+  dashboard.hidden = false;
+  element(".signout").hidden = true;
+  const connectLocal = () => {
+    device = new DeltaMax(localDevice(suffix => setText(element("#masked-serial"), "··· " + suffix)), render);
+    device.start();
+  };
+  connectLocal();
+  window.addEventListener("pageshow", event => { if (event.persisted) connectLocal(); });
+}
 element(".signout").addEventListener("click", signOut);
-window.addEventListener("pagehide", signOut);
+window.addEventListener("pagehide", () => localMode ? device?.close() : signOut());
 
 for (const output of OUTPUTS) {
   switches[output].addEventListener("click", () => {
@@ -268,6 +279,7 @@ function render(state: DeviceState) {
     const position = state.stale ? null : state.outputs[output];
     const pending = !state.stale && command.status === "pending" && command.output === output;
     button.dataset.position = pending ? "pending" : position === null ? "unknown" : position ? "on" : "off";
+    button.dataset.on = String(position === true);
     button.dataset.failed = String(command.status === "failed" && command.output === output && !state.stale);
     button.setAttribute("aria-checked", String(pending ? command.enabled : position === true));
     button.setAttribute("aria-disabled", String(position === null || command.status === "pending"));

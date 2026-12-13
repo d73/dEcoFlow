@@ -148,6 +148,8 @@ try {
   await waitFor("Live · updated");
   assert.deepEqual(authCalls, ["/auth/login", "/iot-auth/app/certification"]);
   assert.deepEqual(await outputStates(), [["ac", "true", "false"], ["dc", "false", "false"], ["usb", "true", "false"]]);
+  assert.deepEqual(await page.locator(".switch-graphic").evaluateAll(graphics =>
+    graphics.map(graphic => getComputedStyle(graphic).filter)), ["none", "grayscale(1)", "none"]);
   assert(await page.getByRole("img", { name: "Battery: 78%" }).isVisible());
   assert.equal(await page.locator("#masked-serial").textContent(), "··· 4821");
   assert.equal(await page.getByLabel("EcoFlow password").inputValue(), "");
@@ -188,6 +190,8 @@ try {
   publish(telemetry, { params: { "mppt.carState": dc } });
   await waitFor("confirmed by the device");
   assert.equal(await dcSwitch.getAttribute("aria-checked"), "true");
+  assert.equal(await dcSwitch.locator(".switch-graphic").evaluate(graphic =>
+    getComputedStyle(graphic).filter), "none");
   await screenshot("job190-confirmed");
 
   dc = 0;

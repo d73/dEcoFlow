@@ -2,6 +2,8 @@
 
 A phone-browser dashboard for one EcoFlow DELTA Max. It shows the battery percentage and controls the AC outlets, 12 V DC outlets and front USB ports.
 
+For the local developer-key dashboard, run `npm ci` and `npm start` on the PC, then open [the local dashboard](http://127.0.0.1:4173/dEcoFlow/?local=1). It loads the AccessKey and SecretKey entries from `config/secrets/ecoflow.txt` on the server and discovers the original DELTA Max through EcoFlow’s Americas API. The three switches are AC, 12 V, and PDDC (front USB ports). The local address works on the PC hosting the app.
+
 Open the dashboard, select the device by entering its serial number, and sign in with your EcoFlow app credentials. The page masks the selected serial. The dashboard uses runtime HTTPS sign-in and MQTT over secure WebSockets. Reloading, signing out or closing the tab ends the session. The app writes no credentials, serial, or telemetry to browser storage.
 
 Battery readings become stale after 45 seconds. Each switch needs a current reported position. Only one change can be pending, and only fresh matching telemetry confirms it. A change that times out after 12 seconds shows the last reported position. Reconnecting requests fresh readings without replaying writes.
