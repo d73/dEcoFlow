@@ -6,7 +6,7 @@ import { hostedServer } from "../render.ts";
 test("hosted dashboard protects state and commands and serves only dashboard data", async t => {
   const keys = { AccessKey: "test", SecretKey: "fake" };
   assert.throws(() => hostedServer(keys, ""), /DashboardPassword/);
-  const password = "x".repeat(32);
+  const password = "abcdefg";
   const server = hostedServer({ ...keys, DashboardPassword: password }, "<html lang='en'>");
   server.listen(0, "127.0.0.1");
   await once(server, "listening");
@@ -23,10 +23,20 @@ test("hosted dashboard protects state and commands and serves only dashboard dat
       : { "pd.soc": 77, "inv.cfgAcEnabled": 0 };
     return Response.json({ code: 0, data });
   });
-  const headers = { authorization: "Basic " + Buffer.from("admin:" + password).toString("base64"), "x-decoflow": "1" };
+  const login = (body: string, origin = "https://" + host) => request(base + "/dEcoFlow/session", {
+    method: "POST", headers: { origin, "x-decoflow": "1" }, body,
+  });
+  assert.equal((await login("wrong")).status, 401);
+  assert.equal((await login(password, "https://other.invalid")).status, 403);
+  const response = await login(password);
+  assert.equal(response.status, 204);
+  const session = response.headers.get("set-cookie")!;
+  assert.match(session, /Secure; HttpOnly; SameSite=Lax/);
+  const headers = { cookie: session.split(";")[0], "x-decoflow": "1" };
   const state = base + "/dEcoFlow/api/state";
   assert.equal((await request(base + "/healthz")).status, 200);
   assert.equal((await request(state)).status, 401);
+  assert.equal((await request(state, { headers: { ...headers, cookie: headers.cookie + "x" } })).status, 401);
   assert.match(await (await request(base, { headers })).text(), /data-hosted/);
   assert.equal((await request(base + "/ecoflow.txt", { headers })).status, 404);
   const write = (origin: string) => request(base + "/dEcoFlow/api/output/ac/on", {
@@ -38,4 +48,6 @@ test("hosted dashboard protects state and commands and serves only dashboard dat
   assert.deepEqual(await (await request(state, { headers })).json(), { suffix: "1234", outputs: { ac: false }, battery: 77 });
   assert.equal((await write("https://" + host)).status, 200);
   assert.equal(writes, 1);
+  for (let i = 1; i < 20; i++) assert.equal((await login("wrong")).status, 401);
+  assert.equal((await login("wrong")).status, 429);
 });

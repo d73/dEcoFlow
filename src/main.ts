@@ -5,6 +5,10 @@ import { authenticate, certify, findDeltaMaxes, object, type AccountSession, typ
 import "./style.css";
 import { localDevice } from "./local-device.ts";
 
+if (document.documentElement.hasAttribute("data-hosted") && location.hash) {
+  history.replaceState(null, "", location.pathname);
+}
+
 const icons = {
   battery: '<svg viewBox="0 0 32 40" width="36" height="48" aria-hidden="true"><path d="M11 4h10v3h5a2 2 0 0 1 2 2v27a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V9a2 2 0 0 1 2-2h5z" fill="#1e790e" stroke="#111" stroke-width="2.5"/><path d="M7 11h18v24H7z" fill="#31cc1b"/><path d="M9 12v22" stroke="#a1f17a" stroke-width="2"/></svg>',
   signout: '<path d="M10 3h5v12h-5M11 9H3m0 0 3-3M3 9l3 3"/>',

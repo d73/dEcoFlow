@@ -1,6 +1,6 @@
 import { createServer } from "node:http";
 import { readFile } from "node:fs/promises";
-import { createHash, timingSafeEqual } from "node:crypto";
+import { createHash, randomBytes, timingSafeEqual } from "node:crypto";
 import { dashboardApi } from "./local-dashboard.ts";
 
 const digest = (value: string) => createHash("sha256").update(value).digest();
@@ -10,8 +10,14 @@ export function hostedServer(env: NodeJS.ProcessEnv, html: string) {
   if (!accessKey || !secret || !/^[\w-]+$/.test(accessKey) || !/^[\w-]+$/.test(secret)) {
     throw new Error("Set AccessKey and SecretKey in Render.");
   }
-  if (!password || !/^[!-~]{24,}$/.test(password)) throw new Error("Set DashboardPassword to at least 24 printable ASCII characters without spaces.");
-  const expected = digest("Basic " + Buffer.from("admin:" + password).toString("base64"));
+  if (!password || !/^[!-~]{1,4096}$/.test(password)) throw new Error("Set DashboardPassword to a nonempty printable ASCII value without spaces (maximum 4096 characters).");
+  const expected = digest(password);
+  const lifetime = 30 * 86400;
+  const sessions = new Map<string, number>();
+  const failures: number[] = [];
+  const login = '<!doctype html><meta name="viewport" content="width=device-width,initial-scale=1">' +
+    '<title>DELTA Max</title><h1>DELTA Max</h1><p>Open your private dashboard link to sign in.</p>' +
+    '<script src="/dEcoFlow/login.js"></script>';
   const api = dashboardApi(async () => ({ accessKey, secret }));
   const page = html.replace("<html ", "<html data-hosted ");
   return createServer(async (req, res) => {
@@ -21,9 +27,47 @@ export function hostedServer(env: NodeJS.ProcessEnv, html: string) {
     res.setHeader("Content-Security-Policy", "default-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'");
     const path = req.url ?? "";
     if (path === "/healthz") return res.writeHead(200).end("ok");
-    if (!timingSafeEqual(expected, digest(req.headers.authorization ?? ""))) {
-      return res.writeHead(401, { "WWW-Authenticate": 'Basic realm="dEcoFlow"' }).end();
+    res.setHeader("Referrer-Policy", "no-referrer");
+    if (path === "/dEcoFlow/login.js") {
+      const script = await readFile(new URL("./login.js", import.meta.url)).catch(() => null);
+      if (!script) return res.writeHead(500).end();
+      return res.writeHead(200, { "Content-Type": "text/javascript" }).end(script);
     }
+    if (path === "/dEcoFlow/session" && req.method === "POST") {
+      if (req.headers["x-decoflow"] !== "1" || req.headers.origin !== "https://" + req.headers.host) {
+        return res.writeHead(403).end();
+      }
+      let input = "";
+      try {
+        req.setEncoding("utf8");
+        for await (const chunk of req) {
+          input += chunk;
+          if (input.length > 4096) return res.writeHead(413).end();
+        }
+      } catch { return res.writeHead(400).end(); }
+      const now = Date.now();
+      // Bound failed attempts across this single service instance.
+      while (failures.length && failures[0] <= now - 60000) failures.shift();
+      if (failures.length >= 20) return res.writeHead(429, { "Retry-After": "60" }).end();
+      if (!timingSafeEqual(expected, digest(input))) {
+        failures.push(now);
+        return res.writeHead(401).end();
+      }
+      for (const [id, expiry] of sessions) if (expiry <= now) sessions.delete(id);
+      if (sessions.size >= 256) sessions.delete(sessions.keys().next().value!);
+      const token = randomBytes(32).toString("base64url");
+      sessions.set(token, now + lifetime * 1000);
+      res.setHeader("Set-Cookie", "__Host-deco=" + token +
+        "; Path=/; Secure; HttpOnly; SameSite=Lax; Max-Age=" + lifetime);
+      return res.writeHead(204).end();
+    }
+    const cookie = /(?:^|; *)__Host-deco=([\w-]{43})(?:;|$)/.exec(req.headers.cookie ?? "");
+    const signedIn = cookie && (sessions.get(cookie[1]) ?? 0) > Date.now();
+    if (path === "/" || path === "/dEcoFlow") return res.writeHead(302, { Location: "/dEcoFlow/" }).end();
+    if (path.startsWith("/dEcoFlow/?") || (path === "/dEcoFlow/" && !signedIn)) {
+      return res.writeHead(200, { "Content-Type": "text/html; charset=utf-8" }).end(login);
+    }
+    if (!signedIn) return res.writeHead(401).end();
     if (path.startsWith("/dEcoFlow/api/")) {
       const origin = req.headers.origin;
       if (req.headers["x-decoflow"] !== "1" ||
@@ -34,7 +78,6 @@ export function hostedServer(env: NodeJS.ProcessEnv, html: string) {
       return api(req, res);
     }
     if (req.method !== "GET" && req.method !== "HEAD") return res.writeHead(405).end();
-    if (path === "/" || path === "/dEcoFlow") return res.writeHead(302, { Location: "/dEcoFlow/" }).end();
     if (path === "/dEcoFlow/") return res.writeHead(200, { "Content-Type": "text/html; charset=utf-8" }).end(page);
     const asset = /^\/dEcoFlow\/assets\/([\w.-]+\.(js|css|png))$/.exec(path);
     if (asset) {

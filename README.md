@@ -21,11 +21,13 @@ Deploy main as a Node Web Service with one instance. Use the repository root.
 Set three case-sensitive variables in Render's Environment tab. Enter only the value in each value field.
 
 - `AccessKey` and `SecretKey` are your EcoFlow Americas developer credentials.
-- `DashboardPassword` is a separate random password of at least 24 printable ASCII characters without spaces. Generate it in a password manager.
+- `DashboardPassword` is a separate random password using printable ASCII characters without spaces (no minimum beyond a nonempty value). Generate it in a password manager.
 
 Keep these values private. Never prefix them with VITE_ or put them in the repo. No secret file, database or disk is needed on Render.
 
-Open the service's HTTPS URL and use the browser login prompt with username `admin` and your dashboard password. Anyone with that password can control the outlets. Use a private window on shared devices and close all private windows when finished. The browser can cache HTTP Basic credentials.
+Open `https://YOUR-SERVICE.onrender.com/dEcoFlow/#PASSWORD` with PASSWORD replaced by the URL-encoded DashboardPassword. Use a unique random URL-safe password. No username is required. The fragment stays out of the initial HTTP request. The alternative `/dEcoFlow/?PASSWORD` can expose credentials in request logs. Keep links and QR codes private. Anyone with a copy can control all outlets.
+
+After login the browser replaces the link with the clean dashboard URL. The secure HTTP-only cookie lasts up to 30 days. Sessions are held in memory on one instance. Reopen the link after a server restart or redeploy. Clear site data to sign out. Changing DashboardPassword and redeploying revokes all sessions and links.
 
 The server uses the developer API for one online DELTA Max. The public health check only verifies the server is running. Compare the battery reading with the EcoFlow app before using the controls. If the server starts but readings fail, check the developer credentials, region, and device connection.
 
