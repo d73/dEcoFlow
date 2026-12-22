@@ -306,7 +306,8 @@ function resetSession() {
   }
 }
 
-const localMode = location.origin === "http://127.0.0.1:4173" && location.search === "?local=1";
+const localMode = document.documentElement.hasAttribute("data-hosted") ||
+  location.origin === "http://127.0.0.1:4173" && location.search === "?local=1";
 if (localMode) {
   signin.hidden = true;
   dashboard.hidden = false;

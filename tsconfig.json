@@ -18,6 +18,7 @@
   "include": [
     "src",
     "tests",
+    "render.ts",
     "vite.config.ts"
   ]
 }

@@ -1,3 +1,4 @@
+import type { IncomingMessage, ServerResponse } from "node:http";
 import { createHmac, randomInt } from "node:crypto";
 import { readFile } from "node:fs/promises";
 import type { Plugin } from "vite";
@@ -24,11 +25,16 @@ export function signingFields(fields: Fields) {
   return Object.keys(flat).sort().map(key => key + "=" + flat[key]);
 }
 
-async function cloud(path: string, fields: Fields = {}, write = false) {
-  const config = await readFile("config/secrets/ecoflow.txt", "utf8");
+export function developerKeys(config: string) {
   const accessKey = /^\s*AccessKey\s*[:=]\s*([\w-]+)/im.exec(config)?.[1];
   const secret = /^\s*SecretKey\s*[:=]\s*([\w-]+)/im.exec(config)?.[1];
   if (!accessKey || !secret) throw new Error("EcoFlow developer keys are missing.");
+  return { accessKey, secret };
+}
+
+type Keys = ReturnType<typeof developerKeys>;
+
+async function cloud({ accessKey, secret }: Keys, path: string, fields: Fields = {}, write = false) {
   const nonce = String(randomInt(100000, 1000000));
   const timestamp = String(Date.now());
   const text = [...signingFields(fields), "accessKey=" + accessKey, "nonce=" + nonce, "timestamp=" + timestamp].join("&");
@@ -45,8 +51,7 @@ async function cloud(path: string, fields: Fields = {}, write = false) {
 }
 
 export function localDashboard(): Plugin {
-  let selected = "";
-  let writing = false;
+  const handle = dashboardApi(async () => developerKeys(await readFile("config/secrets/ecoflow.txt", "utf8")));
   return {
     name: "local-delta-max",
     configurePreviewServer(server) {
@@ -61,42 +66,51 @@ export function localDashboard(): Plugin {
           res.writeHead(403).end();
           return;
         }
-        const target = /^\/dEcoFlow\/api\/output\/(ac|dc|usb)\/(on|off)$/.exec(path);
-        const write = req.method === "POST" && !!target;
-        if (!write && !(req.method === "GET" && path === "/dEcoFlow/api/state")) {
-          res.writeHead(404).end();
-          return;
-        }
-        if (writing && write) { res.writeHead(409).end(); return; }
-        if (write) writing = true;
-        try {
-          const devices = await cloud("list");
-          const matches = devices.filter((d: { productName: string; sn: string }) =>
-            d.productName === "DELTA Max" && (!selected || d.sn === selected));
-          if (matches.length !== 1 || matches[0].online !== 1) throw new Error("EcoFlow needs one online DELTA Max.");
-          const sn = matches[0].sn;
-          if (write && !selected) throw new Error("Read the DELTA Max first.");
-          selected = sn;
-          if (write && target) {
-            await cloud("quota", outputCommand(sn, target[1] as keyof typeof switches, target[2] === "on"), true);
-            res.end("{}");
-          } else {
-            const data = await cloud("quota/all", { sn });
-            const outputs: Record<string, boolean> = {};
-            for (const [output, { field }] of Object.entries(switches)) {
-              if (data[field] === 0 || data[field] === 1) outputs[output] = Boolean(data[field]);
-            }
-            const soc = data["ems.lcdShowSoc"] ?? data["pd.soc"];
-            res.end(JSON.stringify({ suffix: sn.slice(-4), outputs,
-              battery: Number.isFinite(soc) && soc >= 0 && soc <= 100 ? soc : undefined }));
-          }
-        } catch {
-          res.writeHead(503).end('{"error":"EcoFlow could not complete the request."}');
-        } finally {
-          if (write) writing = false;
-        }
+        await handle(req, res);
       });
     },
   };
 }
 
+export function dashboardApi(loadConfig: () => Promise<Keys>) {
+  let selected = "";
+  let writing = false;
+  return async (req: IncomingMessage, res: ServerResponse) => {
+    const path = req.url ?? "";
+    const target = /^\/dEcoFlow\/api\/output\/(ac|dc|usb)\/(on|off)$/.exec(path);
+    const write = req.method === "POST" && !!target;
+    if (!write && !(req.method === "GET" && path === "/dEcoFlow/api/state")) {
+      res.writeHead(404).end();
+      return;
+    }
+    if (writing && write) { res.writeHead(409).end(); return; }
+    if (write) writing = true;
+    try {
+      const config = await loadConfig();
+      const devices = await cloud(config, "list");
+      const matches = devices.filter((d: { productName: string; sn: string }) =>
+        d.productName === "DELTA Max" && (!selected || d.sn === selected));
+      if (matches.length !== 1 || matches[0].online !== 1) throw new Error("EcoFlow needs one online DELTA Max.");
+      const sn = matches[0].sn;
+      if (write && !selected) throw new Error("Read the DELTA Max first.");
+      if (write && target) {
+        await cloud(config, "quota", outputCommand(sn, target[1] as keyof typeof switches, target[2] === "on"), true);
+        res.end("{}");
+      } else {
+        const data = await cloud(config, "quota/all", { sn });
+        const outputs: Record<string, boolean> = {};
+        for (const [output, { field }] of Object.entries(switches)) {
+          if (data[field] === 0 || data[field] === 1) outputs[output] = Boolean(data[field]);
+        }
+        const soc = data["ems.lcdShowSoc"] ?? data["pd.soc"];
+        selected = sn;
+        res.end(JSON.stringify({ suffix: sn.slice(-4), outputs,
+          battery: Number.isFinite(soc) && soc >= 0 && soc <= 100 ? soc : undefined }));
+      }
+    } catch {
+      res.writeHead(503).end('{"error":"EcoFlow could not complete the request."}');
+    } finally {
+      if (write) writing = false;
+    }
+  };
+}

@@ -10,6 +10,26 @@ Battery readings become stale after 45 seconds. Each switch needs a current repo
 
 Timestamped telemetry ages from the device's observation time. Each connection starts with the battery and all switches paused. A field resumes on an observation newer than the connection and its prior reading, or an untimestamped snapshot reply tied to a request from that connection. Afterward, untimestamped live updates can refresh a field while it is still fresh. A timestamped observation must be later than the write to confirm a switch change.
 
+## Render Web Service
+
+Deploy main as a Node Web Service with one instance. Use the repository root.
+
+- Build command `npm ci --include=dev && npm run build`
+- Start command `npm run render`
+- Health check path `/healthz`
+
+Set three case-sensitive variables in Render's Environment tab. Enter only the value in each value field.
+
+- `AccessKey` and `SecretKey` are your EcoFlow Americas developer credentials.
+- `DashboardPassword` is a separate random password of at least 24 printable ASCII characters without spaces. Generate it in a password manager.
+
+Keep these values private. Never prefix them with VITE_ or put them in the repo. No secret file, database or disk is needed on Render.
+
+Open the service's HTTPS URL and use the browser login prompt with username `admin` and your dashboard password. Anyone with that password can control the outlets. Use a private window on shared devices and close all private windows when finished. The browser can cache HTTP Basic credentials.
+
+The server uses the developer API for one online DELTA Max. The public health check only verifies the server is running. Compare the battery reading with the EcoFlow app before using the controls. If the server starts but readings fail, check the developer credentials, region, and device connection.
+
+
 ## Local checks
 
 Use Node 24 and run:

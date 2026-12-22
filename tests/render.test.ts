@@ -1,0 +1,41 @@
+import assert from "node:assert/strict";
+import test from "node:test";
+import { once } from "node:events";
+import { hostedServer } from "../render.ts";
+
+test("hosted dashboard protects state and commands and serves only dashboard data", async t => {
+  const keys = { AccessKey: "test", SecretKey: "fake" };
+  assert.throws(() => hostedServer(keys, ""), /DashboardPassword/);
+  const password = "x".repeat(32);
+  const server = hostedServer({ ...keys, DashboardPassword: password }, "<html lang='en'>");
+  server.listen(0, "127.0.0.1");
+  await once(server, "listening");
+  t.after(() => { server.close(); });
+  const addr = server.address();
+  assert(addr && typeof addr === "object");
+  const host = "127.0.0.1:" + addr.port;
+  const base = "http://" + host;
+  const request = fetch;
+  let writes = 0;
+  t.mock.method(globalThis, "fetch", async (url: URL, init: RequestInit) => {
+    if (init.method === "PUT") writes++;
+    const data = url.pathname.endsWith("/list") ? [{ sn: "PRIVATE1234", productName: "DELTA Max", online: 1 }]
+      : { "pd.soc": 77, "inv.cfgAcEnabled": 0 };
+    return Response.json({ code: 0, data });
+  });
+  const headers = { authorization: "Basic " + Buffer.from("admin:" + password).toString("base64"), "x-decoflow": "1" };
+  const state = base + "/dEcoFlow/api/state";
+  assert.equal((await request(base + "/healthz")).status, 200);
+  assert.equal((await request(state)).status, 401);
+  assert.match(await (await request(base, { headers })).text(), /data-hosted/);
+  assert.equal((await request(base + "/ecoflow.txt", { headers })).status, 404);
+  const write = (origin: string) => request(base + "/dEcoFlow/api/output/ac/on", {
+    method: "POST", headers: { ...headers, origin },
+  });
+  assert.equal((await write("https://other.invalid")).status, 403);
+  assert.equal((await write("https://" + host)).status, 503);
+  assert.equal(writes, 0);
+  assert.deepEqual(await (await request(state, { headers })).json(), { suffix: "1234", outputs: { ac: false }, battery: 77 });
+  assert.equal((await write("https://" + host)).status, 200);
+  assert.equal(writes, 1);
+});
