@@ -15,6 +15,14 @@ export function hostedServer(env: NodeJS.ProcessEnv, html: string) {
   const lifetime = 30 * 86400;
   const sessions = new Map<string, number>();
   const failures: number[] = [];
+  function authenticate(input: string) {
+    const now = Date.now();
+    while (failures.length && failures[0] <= now - 60000) failures.shift();
+    if (failures.length >= 20) return 429;
+    if (timingSafeEqual(expected, digest(input))) return 0;
+    failures.push(now);
+    return 401;
+  }
   const login = '<!doctype html><meta name="viewport" content="width=device-width,initial-scale=1">' +
     '<title>DELTA Max</title><h1>DELTA Max</h1><p>Open your private dashboard link to sign in.</p>' +
     '<script src="/dEcoFlow/login.js"></script>';
@@ -28,6 +36,23 @@ export function hostedServer(env: NodeJS.ProcessEnv, html: string) {
     const path = req.url ?? "";
     if (path === "/healthz") return res.writeHead(200).end("ok");
     res.setHeader("Referrer-Policy", "no-referrer");
+    // Limit side-effecting GETs to explicit curl calls. The password authenticates
+    // the request; the client checks only guard against accidental page previews.
+    if (path.startsWith("/dEcoFlow/?") && path.includes("&")) {
+      res.setHeader("Content-Type", "application/json");
+      const match = /^\/dEcoFlow\/\?([^&]+)&ac=(on|off)$/.exec(path);
+      if (!match) return res.writeHead(400).end('{"error":"Invalid AC command"}');
+      if (req.method !== "GET" || !req.headers["user-agent"]?.startsWith("curl/") ||
+          req.headers["sec-fetch-mode"] === "navigate" || req.headers.purpose || req.headers["sec-purpose"]) {
+        return res.writeHead(403).end('{"error":"Use curl for this command"}');
+      }
+      let input: string;
+      try { input = decodeURIComponent(match[1]); }
+      catch { return res.writeHead(400).end('{"error":"Invalid encoding"}'); }
+      const error = authenticate(input);
+      if (error) return res.writeHead(error).end('{"error":"Access denied"}');
+      return api(req, res, match[2] === "on");
+    }
     if (path === "/dEcoFlow/login.js") {
       const script = await readFile(new URL("./login.js", import.meta.url)).catch(() => null);
       if (!script) return res.writeHead(500).end();
@@ -46,13 +71,8 @@ export function hostedServer(env: NodeJS.ProcessEnv, html: string) {
         }
       } catch { return res.writeHead(400).end(); }
       const now = Date.now();
-      // Bound failed attempts across this single service instance.
-      while (failures.length && failures[0] <= now - 60000) failures.shift();
-      if (failures.length >= 20) return res.writeHead(429, { "Retry-After": "60" }).end();
-      if (!timingSafeEqual(expected, digest(input))) {
-        failures.push(now);
-        return res.writeHead(401).end();
-      }
+      const error = authenticate(input);
+      if (error) return res.writeHead(error).end();
       for (const [id, expiry] of sessions) if (expiry <= now) sessions.delete(id);
       if (sessions.size >= 256) sessions.delete(sessions.keys().next().value!);
       const token = randomBytes(32).toString("base64url");

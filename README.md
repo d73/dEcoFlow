@@ -29,6 +29,12 @@ Open `https://YOUR-SERVICE.onrender.com/dEcoFlow/#PASSWORD` with PASSWORD replac
 
 After login the browser replaces the link with the clean dashboard URL. The secure HTTP-only cookie lasts up to 30 days. Sessions are held in memory on one instance. Reopen the link after a server restart or redeploy. Clear site data to sign out. Changing DashboardPassword and redeploying revokes all sessions and links.
 
+### Direct curl control
+
+Run `curl "https://YOUR-SERVICE.onrender.com/dEcoFlow/?PASSWORD&ac=on"` or replace `on` with `off`. Use curl.exe in Windows PowerShell. URL-encode the password. This sends the command immediately. Keep the default curl user agent. Never share the URL. Query passwords can appear in logs, shell history and process listings.
+
+HTTP 202 means EcoFlow accepted the command. Verify the resulting state on the dashboard. HTTP 200 means the reported position already matched.
+
 ### AC links
 
 Open `/dEcoFlow/?ac=on#PASSWORD` or `/dEcoFlow/?ac=off#PASSWORD` on the Render site to set the AC outlets automatically. Replace PASSWORD with the URL-encoded dashboard password. Only use these links when it is safe to switch power immediately. Keep them private. A browser must run JavaScript and the link must include the password even with an existing session.

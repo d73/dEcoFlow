@@ -75,10 +75,10 @@ export function localDashboard(): Plugin {
 export function dashboardApi(loadConfig: () => Promise<Keys>) {
   let selected = "";
   let writing = false;
-  return async (req: IncomingMessage, res: ServerResponse) => {
+  return async (req: IncomingMessage, res: ServerResponse, directAc?: boolean) => {
     const path = req.url ?? "";
     const target = /^\/dEcoFlow\/api\/output\/(ac|dc|usb)\/(on|off)$/.exec(path);
-    const write = req.method === "POST" && !!target;
+    const write = directAc !== undefined || (req.method === "POST" && !!target);
     if (!write && !(req.method === "GET" && path === "/dEcoFlow/api/state")) {
       res.writeHead(404).end();
       return;
@@ -92,6 +92,18 @@ export function dashboardApi(loadConfig: () => Promise<Keys>) {
         d.productName === "DELTA Max" && (!selected || d.sn === selected));
       if (matches.length !== 1 || matches[0].online !== 1) throw new Error("EcoFlow needs one online DELTA Max.");
       const sn = matches[0].sn;
+      if (directAc !== undefined) {
+        const data = await cloud(config, "quota/all", { sn });
+        const current = data[switches.ac.field];
+        if (current !== 0 && current !== 1) throw new Error("Unknown AC state.");
+        if (res.destroyed) return;
+        const changed = Boolean(current) !== directAc;
+        if (changed) await cloud(config, "quota", outputCommand(sn, "ac", directAc), true);
+        res.writeHead(changed ? 202 : 200).end(JSON.stringify({
+          ac: directAc ? "on" : "off", status: changed ? "submitted" : "already set",
+        }));
+        return;
+      }
       if (write && !selected) throw new Error("Read the DELTA Max first.");
       if (write && target) {
         await cloud(config, "quota", outputCommand(sn, target[1] as keyof typeof switches, target[2] === "on"), true);

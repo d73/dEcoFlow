@@ -23,6 +23,16 @@ test("hosted dashboard protects state and commands and serves only dashboard dat
       : { "pd.soc": 77, "inv.cfgAcEnabled": 0 };
     return Response.json({ code: 0, data });
   });
+  const direct = (query: string, agent = "curl/8.0") =>
+    request(base + "/dEcoFlow/?" + query, { headers: { "user-agent": agent } });
+  assert.equal((await direct(password + "&ac=on", "Preview")).status, 403);
+  assert.equal((await direct(password + "&ac=on&ac=off")).status, 400);
+  assert.equal((await direct("bad&ac=on")).status, 401);
+  assert.equal((await direct(password + "&ac=off")).status, 200);
+  assert.equal(writes, 0);
+  assert.equal((await direct(password + "&ac=on")).status, 202);
+  assert.equal(writes, 1);
+  writes = 0;
   const login = (body: string, origin = "https://" + host) => request(base + "/dEcoFlow/session", {
     method: "POST", headers: { origin, "x-decoflow": "1" }, body,
   });
@@ -48,6 +58,6 @@ test("hosted dashboard protects state and commands and serves only dashboard dat
   assert.deepEqual(await (await request(state, { headers })).json(), { suffix: "1234", outputs: { ac: false }, battery: 77 });
   assert.equal((await write("https://" + host)).status, 200);
   assert.equal(writes, 1);
-  for (let i = 1; i < 20; i++) assert.equal((await login("wrong")).status, 401);
+  for (let i = 2; i < 20; i++) assert.equal((await login("wrong")).status, 401);
   assert.equal((await login("wrong")).status, 429);
 });
