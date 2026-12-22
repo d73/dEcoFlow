@@ -15,9 +15,11 @@ const labels = { ac: "AC outlets", dc: "12 V DC outputs", usb: "USB-A and USB-C 
 const icon = (path: string) =>
   '<svg viewBox="0 0 18 18" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">' + path + '</svg>';
 
+const themeButton = '<button class="theme" type="button"></button>';
 const app = document.querySelector<HTMLElement>("#app")!;
 app.innerHTML = `
   <section class="signin" aria-labelledby="signin-title">
+    ${themeButton}
     ${icons.battery}
     <h1 id="signin-title">DELTA Max</h1>
     <form autocomplete="off">
@@ -41,6 +43,7 @@ app.innerHTML = `
   <section class="dashboard" aria-labelledby="dashboard-title" hidden>
     <header>
       <div><h1 id="dashboard-title" tabindex="-1">DELTA Max</h1><span id="masked-serial"></span></div>
+      ${themeButton}
       <button class="signout" type="button" aria-label="Sign out" title="Sign out">${icon(icons.signout)}</button>
     </header>
     <div class="dashboard-content">
@@ -72,6 +75,31 @@ app.innerHTML = `
 function element<T extends HTMLElement = HTMLElement>(selector: string): T {
   return app.querySelector<T>(selector)!;
 }
+
+const systemNight = matchMedia("(prefers-color-scheme: dark)");
+const themeKey = "dEcoFlow.theme";
+const themeButtons = app.querySelectorAll<HTMLButtonElement>(".theme");
+let preference: string | null = null;
+try { preference = localStorage.getItem(themeKey); } catch { /* Storage is optional. */ }
+
+function applyTheme() {
+  const night = preference === "night" || (preference !== "day" && systemNight.matches);
+  document.documentElement.dataset.theme = night ? "night" : "day";
+  themeButtons.forEach(button => {
+    button.title = night ? "Switch to day mode" : "Switch to night mode";
+    button.setAttribute("aria-label", button.title);
+    button.innerHTML = icon(night
+      ? '<circle cx="9" cy="9" r="3.4"/><path d="M9 1v2m0 12v2M1 9h2m12 0h2M3 3l1.5 1.5m9 9L15 15M3 15l1.5-1.5m9-9L15 3"/>'
+      : '<path d="M15.8 10.8A7 7 0 0 1 7.2 2.2a6 6 0 0 0 8.6 8.6Z"/>');
+  });
+}
+themeButtons.forEach(button => button.addEventListener("click", () => {
+  preference = document.documentElement.dataset.theme === "night" ? "day" : "night";
+  applyTheme();
+  try { localStorage.setItem(themeKey, preference); } catch { /* Keep the in-memory choice. */ }
+}));
+systemNight.addEventListener("change", applyTheme);
+applyTheme();
 
 const form = element<HTMLFormElement>("form");
 const email = element<HTMLInputElement>("#email");

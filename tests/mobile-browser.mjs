@@ -152,6 +152,12 @@ try {
   const usb = page.getByRole("switch", { name: "USB-A and USB-C ports", exact: true });
   const outputStates = () => page.locator(".switch").evaluateAll(buttons =>
     buttons.map(button => [button.dataset.output, button.getAttribute("aria-checked"), button.getAttribute("aria-disabled")]));
+  await page.emulateMedia({ colorScheme: "dark" });
+  const day = page.getByRole("button", { name: "Switch to day mode" });
+  const night = page.getByRole("button", { name: "Switch to night mode" });
+  await day.click();
+  await page.reload();
+  await night.waitFor();
   await screenshot("job190-sign-in");
   await page.getByLabel("EcoFlow email").fill("test@example.invalid");
   await page.getByLabel("EcoFlow password").fill("browser-fixture-only");
@@ -173,6 +179,12 @@ try {
     assert(bounds.width >= 48 && bounds.height >= 48);
   }
   await screenshot("job190-live");
+  const beforeTheme = await outputStates();
+  await night.click();
+  assert.equal(await page.evaluate(() => getComputedStyle(document.documentElement).colorScheme), "dark");
+  assert.deepEqual(await outputStates(), beforeTheme);
+  await screenshot("night-live");
+  await day.click();
 
   answerReads = false;
   await page.clock.fastForward(46_000);
