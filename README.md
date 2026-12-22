@@ -31,7 +31,21 @@ After login the browser replaces the link with the clean dashboard URL. The secu
 
 ### Direct curl control
 
-Run `curl "https://YOUR-SERVICE.onrender.com/dEcoFlow/?PASSWORD&ac=on"` or replace `on` with `off`. Use curl.exe in Windows PowerShell. URL-encode the password. This sends the command immediately. Keep the default curl user agent. Never share the URL. Query passwords can appear in logs, shell history and process listings.
+Replace `password` with your URL-encoded `DashboardPassword`. Run only the command you want. It takes effect immediately without opening a browser.
+
+**Turn AC on**
+
+```sh
+curl "https://decoflow-eqsf.onrender.com/dEcoFlow/?password&ac=on"
+```
+
+**Turn AC off**
+
+```sh
+curl "https://decoflow-eqsf.onrender.com/dEcoFlow/?password&ac=off"
+```
+
+In Windows PowerShell, use `curl.exe`. Keep the default curl user agent. Keep the full URL private because the password can appear in logs, shell history and process listings.
 
 HTTP 202 means EcoFlow accepted the command. Verify the resulting state on the dashboard. HTTP 200 means the reported position already matched.
 
