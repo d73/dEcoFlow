@@ -345,7 +345,21 @@ if (localMode) {
   dashboard.hidden = false;
   element(".signout").hidden = true;
   const connectLocal = () => {
-    device = new DeltaMax(localDevice(suffix => setText(element("#masked-serial"), "··· " + suffix)), render);
+    const intent = document.documentElement.hasAttribute("data-hosted") && history.state;
+    if (intent?.ac) history.replaceState(null, "", location.pathname);
+    let requested = Number.isFinite(intent?.expires) && (intent.ac === "on" || intent.ac === "off");
+    device = new DeltaMax(localDevice(suffix => setText(element("#masked-serial"), "··· " + suffix)), state => {
+      render(state);
+      if (!requested) return;
+      if (!state.connected || Date.now() >= intent.expires || document.visibilityState !== "visible") {
+        requested = false;
+        return;
+      }
+      if (state.stale || state.outputs.ac === null) return;
+      requested = false;
+      const enabled = intent.ac === "on";
+      if (state.outputs.ac !== enabled) device?.setOutput("ac", enabled);
+    });
     device.start();
   };
   connectLocal();

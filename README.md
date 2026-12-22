@@ -29,6 +29,12 @@ Open `https://YOUR-SERVICE.onrender.com/dEcoFlow/#PASSWORD` with PASSWORD replac
 
 After login the browser replaces the link with the clean dashboard URL. The secure HTTP-only cookie lasts up to 30 days. Sessions are held in memory on one instance. Reopen the link after a server restart or redeploy. Clear site data to sign out. Changing DashboardPassword and redeploying revokes all sessions and links.
 
+### AC links
+
+Open `/dEcoFlow/?ac=on#PASSWORD` or `/dEcoFlow/?ac=off#PASSWORD` on the Render site to set the AC outlets automatically. Replace PASSWORD with the URL-encoded dashboard password. Only use these links when it is safe to switch power immediately. Keep them private. A browser must run JavaScript and the link must include the password even with an existing session.
+
+The visible dashboard waits up to 20 seconds after login for fresh readings and skips the command if AC already matches. A disconnect cancels the request. Check the reported switch position before relying on it. Refreshing the dashboard does not repeat a command.
+
 The server uses the developer API for one online DELTA Max. The public health check only verifies the server is running. Compare the battery reading with the EcoFlow app before using the controls. If the server starts but readings fail, check the developer credentials, region, and device connection.
 
 
